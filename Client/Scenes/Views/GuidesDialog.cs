@@ -212,7 +212,17 @@ namespace Client.Scenes.Views
                     row.Selected = row.Entry == entry;
             }
 
-            HeaderRow?.SetHeader(entry.StatLabel);
+            // Data-file guides bring their own columns; item guides keep the fixed item columns.
+            if (entry.Columns != null)
+                HeaderRow?.SetColumnHeaders(entry.Columns);
+            else
+                HeaderRow?.SetHeader(entry.StatLabel);
+
+            if (ContentRows != null)
+            {
+                foreach (GuideContentRow row in ContentRows)
+                    row.Columns = entry.Columns;
+            }
 
             Layout();
             RefreshRows();
@@ -360,6 +370,24 @@ namespace Client.Scenes.Views
         private readonly bool _IsHeaderRow;
         private bool _ShowColumns;
 
+        /// <summary>Data-file guide columns; null for the item guides and their fixed layout.</summary>
+        public IReadOnlyList<GuideColumn> Columns
+        {
+            get => _Columns;
+            set
+            {
+                if (_Columns == value) return;
+                _Columns = value;
+                UpdateLayout();
+            }
+        }
+        private IReadOnlyList<GuideColumn> _Columns;
+
+        /// <summary>The labels in column order, reused as generic columns by data-file guides.</summary>
+        private DXLabel[] ColumnLabels => new[] { NameLabel, StatLabel, ACLabel, MRLabel, CritChanceLabel, CritDamageLabel };
+
+        private const int MinimumRemainderWidth = 80;
+
         public DXLabel NameLabel, StatLabel, ACLabel, MRLabel, CritChanceLabel, CritDamageLabel;
 
         private DXVScrollBar _ScrollBar;
@@ -390,8 +418,25 @@ namespace Client.Scenes.Views
             MouseWheel += scrollBar.DoMouseWheel;
         }
 
+        /// <summary>Header for a data-file guide: its own column titles.</summary>
+        public void SetColumnHeaders(IReadOnlyList<GuideColumn> columns)
+        {
+            _Columns = columns;
+            _ShowColumns = true;
+
+            DXLabel[] labels = ColumnLabels;
+            for (int i = 0; i < labels.Length; i++)
+            {
+                labels[i].Text = i < columns.Count ? columns[i].Header : string.Empty;
+                labels[i].ForeColour = Color.White;
+            }
+
+            UpdateLayout();
+        }
+
         public void SetHeader(string statLabel)
         {
+            _Columns = null;
             _ShowColumns = true;
 
             NameLabel.Text = CEnvir.Language.GuidesColumnItem;
@@ -414,7 +459,7 @@ namespace Client.Scenes.Views
                 return;
             }
 
-            if (row.IsHeading || !row.IsItem)
+            if (row.IsHeading || (!row.IsItem && !row.IsCells))
             {
                 _ShowColumns = false;
                 Clear();
@@ -427,10 +472,35 @@ namespace Client.Scenes.Views
                 return;
             }
 
+            if (row.IsCells)
+            {
+                _ShowColumns = true;
+                BackColour = Constants.RowBackColour;
+
+                DXLabel[] labels = ColumnLabels;
+                for (int i = 0; i < labels.Length; i++)
+                {
+                    labels[i].Text = i < row.Cells.Count ? row.Cells[i] ?? string.Empty : string.Empty;
+
+                    Color? colour = i < row.CellColours.Count ? row.CellColours[i] : null;
+                    labels[i].ForeColour = colour ?? (i == 0 ? Constants.PrimaryColour : Color.Silver);
+                }
+
+                UpdateLayout();
+                return;
+            }
+
             ItemInfo item = row.Item;
 
             _ShowColumns = true;
             BackColour = Constants.RowBackColour;
+
+            // A data-file guide may have recoloured the shared labels; put the item colours back.
+            StatLabel.ForeColour = Constants.PrimaryColour;
+            ACLabel.ForeColour = Color.Silver;
+            MRLabel.ForeColour = Color.Silver;
+            CritChanceLabel.ForeColour = Color.Gold;
+            CritDamageLabel.ForeColour = Color.Gold;
 
             NameLabel.Text = item.ItemName;
             NameLabel.ForeColour = GameScene.GetItemLabelRarityColour(item.Rarity);
@@ -489,6 +559,12 @@ namespace Client.Scenes.Views
                 return;
             }
 
+            if (_Columns != null)
+            {
+                LayoutDataColumns(width, indent);
+                return;
+            }
+
             int stat = Math.Min(StatWidth, Math.Max(0, width / 6));
             int defence = Math.Min(DefenceWidth, Math.Max(0, width / 8));
             int crit = Math.Min(CritWidth, Math.Max(0, width / 8));
@@ -520,6 +596,45 @@ namespace Client.Scenes.Views
 
             CritDamageLabel.Location = new Point(x, 0);
             CritDamageLabel.Size = new Size(crit, Size.Height);
+        }
+
+        /// <summary>
+        /// A data-file guide's columns across the six labels: fixed widths as given, scaled down
+        /// together if they would leave the width-0 column less than MinimumRemainderWidth, which
+        /// then takes whatever is left. Labels past the guide's column count are hidden at width 0.
+        /// </summary>
+        private void LayoutDataColumns(int width, int indent)
+        {
+            DXLabel[] labels = ColumnLabels;
+            int count = Math.Min(labels.Length, _Columns.Count);
+
+            int available = Math.Max(0, width - indent - 4);
+            int fixedTotal = 0;
+            for (int i = 0; i < count; i++) fixedTotal += Math.Max(0, _Columns[i].Width);
+
+            double scale = 1;
+            if (fixedTotal > 0 && fixedTotal > available - MinimumRemainderWidth)
+                scale = Math.Max(0, available - MinimumRemainderWidth) / (double)fixedTotal;
+
+            int[] widths = new int[count];
+            int used = 0;
+            for (int i = 0; i < count; i++)
+            {
+                widths[i] = _Columns[i].Width > 0 ? (int)(_Columns[i].Width * scale) : 0;
+                used += widths[i];
+            }
+
+            for (int i = 0; i < count; i++)
+                if (_Columns[i].Width == 0) widths[i] = Math.Max(0, available - used);
+
+            int x = indent;
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int w = i < count ? widths[i] : 0;
+                labels[i].Location = new Point(i < count ? x : width, 0);
+                labels[i].Size = new Size(w, Size.Height);
+                x += w;
+            }
         }
 
         public override void OnSizeChanged(Size oValue, Size nValue)

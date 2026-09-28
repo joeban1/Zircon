@@ -2,12 +2,13 @@ using Library;
 using Library.SystemModels;
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace Client.Envir
 {
-    /// <summary>A heading, or one item, inside a rendered guide.</summary>
+    /// <summary>A heading, one item, or one row of cells (data-file guides) inside a rendered guide.</summary>
     public sealed class GuideRow
     {
         public string Text { get; private set; }
@@ -16,7 +17,17 @@ namespace Client.Envir
         public int PrimaryMin { get; private set; }
         public int PrimaryMax { get; private set; }
 
+        /// <summary>Data-file guides: one text per column, and an optional colour per cell.</summary>
+        public IReadOnlyList<string> Cells { get; private set; }
+        public IReadOnlyList<Color?> CellColours { get; private set; }
+
         public bool IsItem => Item != null;
+        public bool IsCells => Cells != null;
+
+        public static GuideRow CellRow(IReadOnlyList<string> cells, IReadOnlyList<Color?> colours)
+        {
+            return new GuideRow { Cells = cells, CellColours = colours ?? Array.Empty<Color?>() };
+        }
 
         public static GuideRow Heading(string text)
         {
@@ -34,17 +45,35 @@ namespace Client.Envir
         }
     }
 
+    /// <summary>A column of a data-file guide: its header and its width in logical pixels (0 = the rest).</summary>
+    public sealed class GuideColumn
+    {
+        public string Header { get; }
+        public int Width { get; }
+
+        public GuideColumn(string header, int width)
+        {
+            Header = header;
+            Width = width;
+        }
+    }
+
     public sealed class GuideEntry
     {
         public string Title { get; }
         public string StatLabel { get; }
         public Func<IReadOnlyList<GuideRow>> Build { get; }
 
-        public GuideEntry(string title, string statLabel, Func<IReadOnlyList<GuideRow>> build)
+        /// <summary>Null for the item guides (their fixed six columns); set for data-file guides.</summary>
+        public IReadOnlyList<GuideColumn> Columns { get; }
+
+        public GuideEntry(string title, string statLabel, Func<IReadOnlyList<GuideRow>> build,
+            IReadOnlyList<GuideColumn> columns = null)
         {
             Title = title;
             StatLabel = statLabel;
             Build = build;
+            Columns = columns;
         }
     }
 
@@ -90,6 +119,9 @@ namespace Client.Envir
                         StatLabel(captured),
                         () => BuildProgression(captured)));
                 }
+
+                // Guides shipped as data files (Data\Guides\*.json), listed below the item guides.
+                guides.AddRange(DataGuideLoader.Load());
 
                 _Guides = guides;
 
