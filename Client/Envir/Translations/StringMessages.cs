@@ -532,6 +532,17 @@ namespace Client.Envir.Translations
         public abstract string FilterDialogTitle { get; set; }
         public abstract string FilterDialogFilterLabel { get; set; }
         public abstract string FilterDialogSaveButtonLabel { get; set; }
+        public abstract string FilterDialogShowOnGroundLabel { get; set; }
+        public abstract string FilterDialogLootWeapons { get; set; }
+        public abstract string FilterDialogLootArmour { get; set; }
+        public abstract string FilterDialogLootJewellery { get; set; }
+        public abstract string FilterDialogLootOtherClassGear { get; set; }
+        public abstract string FilterDialogLootCommonGear { get; set; }
+        public abstract string FilterDialogLootPotions { get; set; }
+        public abstract string FilterDialogLootScrolls { get; set; }
+        public abstract string FilterDialogLootBooks { get; set; }
+        public abstract string FilterDialogLootMaterials { get; set; }
+        public abstract string FilterDialogLootGold { get; set; }
 
         public abstract string FishingCatchDialogAutoCast { get; set; }
 

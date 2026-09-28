@@ -957,6 +957,9 @@ namespace Client.Scenes.Views
 
                             if (ob == MapObject.User || ob.Race == ObjectType.Spell || ((x != MapLocation.X || y != MapLocation.Y) && !ob.MouseOver(MouseLocation))) continue;
 
+                            // Items hidden by the loot filter cannot be hovered or selected.
+                            if (ob is ItemObject hiddenCandidate && LootFilter.Hidden(hiddenCandidate)) continue;
+
                             if (ob.Dead || (ob.Race == ObjectType.Monster && ((MonsterObject)ob).CompanionObject != null))
                             {
                                 if (deadObject == null)
@@ -1123,7 +1126,7 @@ namespace Client.Scenes.Views
                         {
                             if (CEnvir.Now <= GameScene.Game.PickUpTime) return;
 
-                            CEnvir.Enqueue(new C.PickUp());
+                            EnqueuePickUp();   // skips items hidden by the loot filter
                             GameScene.Game.PickUpTime = CEnvir.Now.AddMilliseconds(250);
 
                             return;

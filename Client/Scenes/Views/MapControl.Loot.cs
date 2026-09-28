@@ -27,6 +27,7 @@ namespace Client.Scenes.Views
         private Point focusTile;
         private Cell focusCell;
         private int focusVersion = -1;
+        private int focusFilterVersion = -1;
         private int focusOffset;
         private int selectedLootIndex;
         private bool denseLoot;
@@ -47,15 +48,23 @@ namespace Client.Scenes.Views
                 focusOffset = 0;
                 selectedLootIndex = 0;
             }
+            // Items hidden by the filter toggles never represent a pile, so a visible item in the
+            // same cell takes the pile's place, and they get no name overlay.
             if (denseLoot)
                 foreach (MapObject ob in Objects)
-                    if (ob is ItemObject item) lootPiles.Add(item.CurrentLocation, item.ObjectID, item.VisualPriority);
+                    if (ob is ItemObject item && !LootFilter.Hidden(item))
+                        lootPiles.Add(item.CurrentLocation, item.ObjectID, item.VisualPriority);
             foreach (MapObject ob in Objects)
             {
                 if (ob is not ItemObject item)
                 {
                     nameOverlayObjects.Add(ob);
                     statusOverlayObjects.Add(ob);
+                    continue;
+                }
+                if (LootFilter.Hidden(item))
+                {
+                    item.IsPileRepresentative = false;
                     continue;
                 }
                 item.IsPileRepresentative = true;
@@ -69,7 +78,9 @@ namespace Client.Scenes.Views
 
         private void CollectFocusedLoot(Cell cell)
         {
-            if (focusTile == MapLocation && focusCell == cell && focusVersion == cell.ObjectVersion) return;
+            if (focusTile == MapLocation && focusCell == cell && focusVersion == cell.ObjectVersion &&
+                focusFilterVersion == LootFilter.Version) return;
+            focusFilterVersion = LootFilter.Version;
             focusedLoot.Clear();
             if (focusTile != MapLocation)
             {
@@ -81,7 +92,7 @@ namespace Client.Scenes.Views
             focusVersion = cell.ObjectVersion;
             if (cell.Objects == null) return;
             for (int i = cell.Objects.Count - 1; i >= 0; i--)
-                if (cell.Objects[i] is ItemObject item) focusedLoot.Add(item);
+                if (cell.Objects[i] is ItemObject item && !LootFilter.Hidden(item)) focusedLoot.Add(item);
             selectedLootIndex = Math.Clamp(selectedLootIndex, 0, Math.Max(0, focusedLoot.Count - 1));
         }
 
@@ -133,6 +144,53 @@ namespace Client.Scenes.Views
             CEnvir.Enqueue(new C.PickUp { ObjectID = item.ObjectID });
             GameScene.Game.PickUpTime = CEnvir.Now.AddMilliseconds(250);
             return true;
+        }
+
+        /// <summary>
+        /// The pickup key and a click on your own cell. With every loot toggle on this is the old
+        /// "pick up anything" request. With any off, it names the first VISIBLE item in pickup range,
+        /// searched in the server's own order (PlayerObject.PickUp: ring by ring outwards, rows top to
+        /// bottom), so hidden items are never picked up this way; nothing is sent if none is visible.
+        /// </summary>
+        internal void EnqueuePickUp()
+        {
+            if (!LootFilter.Active)
+            {
+                CEnvir.Enqueue(new C.PickUp());
+                return;
+            }
+
+            ItemObject item = FirstVisibleLootInRange();
+            if (item != null) CEnvir.Enqueue(new C.PickUp { ObjectID = item.ObjectID });
+        }
+
+        private ItemObject FirstVisibleLootInRange()
+        {
+            Point centre = User.CurrentLocation;
+            int range = User.Stats[Stat.PickUpRadius];
+
+            for (int d = 0; d <= range; d++)
+            {
+                for (int y = centre.Y - d; y <= centre.Y + d; y++)
+                {
+                    if (y < 0) continue;
+                    if (y >= Height) break;
+
+                    for (int x = centre.X - d; x <= centre.X + d; x += Math.Abs(y - centre.Y) == d ? 1 : d * 2)
+                    {
+                        if (x < 0) continue;
+                        if (x >= Width) break;
+
+                        List<MapObject> objects = Cells[x, y].Objects;
+                        if (objects == null) continue;
+
+                        foreach (MapObject ob in objects)
+                            if (ob is ItemObject item && !LootFilter.Hidden(item)) return item;
+                    }
+                }
+            }
+
+            return null;
         }
 
         private void DrawLootFocus(Cell cell)

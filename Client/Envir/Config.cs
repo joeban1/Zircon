@@ -107,6 +107,18 @@ namespace Client.Envir
         public static bool RankingOnline { get; set; } = true;
         public static string HighlightedItems { get; set; } = string.Empty;
 
+        // Ground-loot toggles in the Ctrl+F filter panel (Models/LootFilter.cs). All on = show everything.
+        public static bool LootShowWeapons { get; set; } = true;
+        public static bool LootShowArmour { get; set; } = true;
+        public static bool LootShowJewellery { get; set; } = true;
+        public static bool LootShowOtherClassGear { get; set; } = true;
+        public static bool LootShowCommonGear { get; set; } = true;
+        public static bool LootShowPotions { get; set; } = true;
+        public static bool LootShowScrolls { get; set; } = true;
+        public static bool LootShowBooks { get; set; } = true;
+        public static bool LootShowMaterials { get; set; } = true;
+        public static bool LootShowGold { get; set; } = true;
+
         [ConfigSection("Colours")]
         public static Color LocalTextForeColour { get; set; } = Color.White;
         public static Color GMWhisperInTextForeColour { get; set; } = Color.Red;

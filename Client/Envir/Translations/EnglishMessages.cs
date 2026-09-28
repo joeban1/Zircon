@@ -535,6 +535,17 @@ namespace Client.Envir.Translations
         public override string FilterDialogTitle { get; set; } = "Filter Drop";
         public override string FilterDialogFilterLabel { get; set; } = "Item #{0}";
         public override string FilterDialogSaveButtonLabel { get; set; } = "Save Settings";
+        public override string FilterDialogShowOnGroundLabel { get; set; } = "Show on the ground:";
+        public override string FilterDialogLootWeapons { get; set; } = "Weapons";
+        public override string FilterDialogLootArmour { get; set; } = "Armour & shoes";
+        public override string FilterDialogLootJewellery { get; set; } = "Jewellery";
+        public override string FilterDialogLootOtherClassGear { get; set; } = "Other classes' gear";
+        public override string FilterDialogLootCommonGear { get; set; } = "Common gear";
+        public override string FilterDialogLootPotions { get; set; } = "Potions & food";
+        public override string FilterDialogLootScrolls { get; set; } = "Scrolls";
+        public override string FilterDialogLootBooks { get; set; } = "Books";
+        public override string FilterDialogLootMaterials { get; set; } = "Ores & materials";
+        public override string FilterDialogLootGold { get; set; } = "Gold";
 
         public override string FishingCatchDialogAutoCast { get; set; } = "Auto Cast:";
 

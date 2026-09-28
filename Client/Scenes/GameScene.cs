@@ -1539,7 +1539,7 @@ namespace Client.Scenes
 
                         if (CEnvir.Now > PickUpTime)
                         {
-                            CEnvir.Enqueue(new C.PickUp());
+                            MapControl.EnqueuePickUp();   // skips items hidden by the loot filter
                             PickUpTime = CEnvir.Now.AddMilliseconds(250);
                         }
                         break;

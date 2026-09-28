@@ -1,5 +1,6 @@
 using Client.Controls;
 using Client.Envir;
+using Client.Models;
 using Client.UserModels;
 using Library;
 using System;
@@ -21,7 +22,7 @@ namespace Client.Scenes.Views
             HasTitle = true;
             TitleLabel.Text = CEnvir.Language.FilterDialogTitle;
 
-            SetClientSize(new Size(266, 371));
+            SetClientSize(new Size(266, 511));
 
             for (int i = 0; i < 10; i++)
             {
@@ -41,6 +42,42 @@ namespace Client.Scenes.Views
                 };
             }
 
+            // Ground-loot toggles: gear on the left, everything else on the right. Each applies at once
+            // (Models/LootFilter.cs); the highlight names above are always shown whatever is ticked.
+            DXLabel groundLabel = new DXLabel
+            {
+                Parent = this,
+                Text = CEnvir.Language.FilterDialogShowOnGroundLabel,
+                Location = new Point(20, 316)
+            };
+
+            DXCheckBox[] gearBoxes =
+            {
+                LootToggle(CEnvir.Language.FilterDialogLootWeapons, () => Config.LootShowWeapons, v => Config.LootShowWeapons = v),
+                LootToggle(CEnvir.Language.FilterDialogLootArmour, () => Config.LootShowArmour, v => Config.LootShowArmour = v),
+                LootToggle(CEnvir.Language.FilterDialogLootJewellery, () => Config.LootShowJewellery, v => Config.LootShowJewellery = v),
+                LootToggle(CEnvir.Language.FilterDialogLootCommonGear, () => Config.LootShowCommonGear, v => Config.LootShowCommonGear = v),
+                LootToggle(CEnvir.Language.FilterDialogLootOtherClassGear, () => Config.LootShowOtherClassGear, v => Config.LootShowOtherClassGear = v),
+            };
+            DXCheckBox[] otherBoxes =
+            {
+                LootToggle(CEnvir.Language.FilterDialogLootPotions, () => Config.LootShowPotions, v => Config.LootShowPotions = v),
+                LootToggle(CEnvir.Language.FilterDialogLootScrolls, () => Config.LootShowScrolls, v => Config.LootShowScrolls = v),
+                LootToggle(CEnvir.Language.FilterDialogLootBooks, () => Config.LootShowBooks, v => Config.LootShowBooks = v),
+                LootToggle(CEnvir.Language.FilterDialogLootMaterials, () => Config.LootShowMaterials, v => Config.LootShowMaterials = v),
+                LootToggle(CEnvir.Language.FilterDialogLootGold, () => Config.LootShowGold, v => Config.LootShowGold = v),
+            };
+
+            // The box sits right of its label, so right-align each column on its boxes.
+            int gearRight = 20;
+            foreach (DXCheckBox box in gearBoxes)
+                gearRight = Math.Max(gearRight, 20 + box.Size.Width);
+            int top = groundLabel.Location.Y + groundLabel.Size.Height + 6;
+            for (int i = 0; i < gearBoxes.Length; i++)
+                gearBoxes[i].Location = new Point(gearRight - gearBoxes[i].Size.Width, top + 22 * i);
+            for (int i = 0; i < otherBoxes.Length; i++)
+                otherBoxes[i].Location = new Point(246 - otherBoxes[i].Size.Width, top + 22 * i);
+
             DXButton filterButton = new DXButton
             {
                 Parent = this,
@@ -59,6 +96,22 @@ namespace Client.Scenes.Views
                 Config.HighlightedItems = String.Join(",", dropItems);
                 GameScene.Game.ReceiveChat(CEnvir.Language.FilterConfigSaved, MessageType.System);
             };
+        }
+
+        private DXCheckBox LootToggle(string text, Func<bool> get, Action<bool> set)
+        {
+            DXCheckBox box = new DXCheckBox
+            {
+                Label = { Text = text },
+                Parent = this,
+                Checked = get(),
+            };
+            box.CheckedChanged += (o, e) =>
+            {
+                set(box.Checked);
+                LootFilter.Changed();
+            };
+            return box;
         }
 
         public void UpdateDropFilters()

@@ -534,6 +534,17 @@ namespace Client.Envir.Translations
         public override string FilterDialogTitle { get; set; } = "过滤掉落";
         public override string FilterDialogFilterLabel { get; set; } = "物品 #{0}";
         public override string FilterDialogSaveButtonLabel { get; set; } = "保存设置";
+        public override string FilterDialogShowOnGroundLabel { get; set; } = "地面显示：";
+        public override string FilterDialogLootWeapons { get; set; } = "武器";
+        public override string FilterDialogLootArmour { get; set; } = "防具与鞋子";
+        public override string FilterDialogLootJewellery { get; set; } = "首饰";
+        public override string FilterDialogLootOtherClassGear { get; set; } = "其他职业装备";
+        public override string FilterDialogLootCommonGear { get; set; } = "普通装备";
+        public override string FilterDialogLootPotions { get; set; } = "药水与食物";
+        public override string FilterDialogLootScrolls { get; set; } = "卷轴";
+        public override string FilterDialogLootBooks { get; set; } = "技能书";
+        public override string FilterDialogLootMaterials { get; set; } = "矿石与材料";
+        public override string FilterDialogLootGold { get; set; } = "金币";
 
         public override string FishingCatchDialogAutoCast { get; set; } = "自动抛竿:";
 
