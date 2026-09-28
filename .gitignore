@@ -34,3 +34,5 @@ MirBot/memory/
 MirBot/Data/
 SpawnDump/bin/
 SpawnDump/obj/
+/.build
+/.codex-build
