@@ -84,6 +84,32 @@ public sealed class RawDatabase
 
     public RawTable Table(string name) => _byName.GetValueOrDefault(name);
 
+    private readonly Dictionary<string, Dictionary<string, List<int>>> _exportNames = new();
+
+    /// <summary>
+    /// What a record is called in a JSON export. Links in it are names too, so two shop rows for two items with the same
+    /// name can't be told apart, although their numbers differ.
+    /// </summary>
+    public string ExportName(RawTable table, RawRecord record, int depth = 0)
+    {
+        return string.Join(" | ", ReferenceCatalog.IdentityColumns(table).Select(x =>
+        {
+            if (record.Values[x] is not int index || index == 0 || depth > 4 || ReferenceCatalog.LinkTarget(table.Name, table.Columns[x].Name) is not { } target) return ValueText(record.Values[x]);
+
+            RawTable targets = Table(target);
+            return targets?.Find(index) is { } linked ? ExportName(targets, linked, depth + 1) : "";
+        }));
+    }
+
+    /// <summary>The records that share an export name.</summary>
+    public IReadOnlyList<int> SameExportName(RawTable table, RawRecord record)
+    {
+        if (!_exportNames.TryGetValue(table.Name, out Dictionary<string, List<int>> names))
+            _exportNames[table.Name] = names = table.Records.GroupBy(x => ExportName(table, x)).ToDictionary(x => x.Key, x => x.Select(r => r.Index).ToList());
+
+        return names[ExportName(table, record)];
+    }
+
     public static RawDatabase Load(string path)
     {
         RawDatabase database = new() { FilePath = path, FileHash = HashFile(path) };

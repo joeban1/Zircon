@@ -25,31 +25,6 @@ function Stop-IfAsked([string]$Step) {
     if ($script:Fail -eq "kill-$Step") { Stop-Process -Id $PID -Force; Start-Sleep 10 }
 }
 
-# A note next to the files that are being changed. If it is still there later, the job was cut off and has to be undone.
-$script:journal = $null
-
-function Start-Change([string]$Kind, [string]$Backup) {
-    if (-not $script:journal) { throw 'There is no place to note the change.' }
-    $text = [pscustomobject]@{ Kind = $Kind; Backup = $Backup; Started = (Get-Date -Format s) } | ConvertTo-Json
-    [IO.File]::WriteAllText("$script:journal.new", $text)
-    if (Test-Path -LiteralPath $script:journal) { Remove-Item -LiteralPath $script:journal -Force }
-    [IO.File]::Move("$script:journal.new", $script:journal)
-}
-
-function Complete-Change { Remove-Item -LiteralPath $script:journal -Force }
-
-function Repair-Change([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    $change = Read-Manifest $Path
-    switch ($change.Kind) {
-        'files' { Restore-Files $change.Backup }
-        'copies' { Undo-Everywhere $change.Backup }
-        default { throw "The note $Path can't be read. Look at the newest folder in the backups by hand." }
-    }
-    Remove-Item -LiteralPath $Path -Force
-    "An earlier job was cut off on $($change.Started). Its changes have been undone."
-}
-
 function Copy-Checked([string]$From, [string]$To) {
     # Written next to the target first, so the target is always either the old file or the new one.
     $folder = Split-Path -Parent $To
@@ -76,113 +51,125 @@ function Read-Manifest([string]$Path) {
     if (Test-Path -LiteralPath $Path) { Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json }
 }
 
-# Puts a release in place: checks it, keeps what it replaces, copies, checks again. $Protected is never touched.
-function Install-Files([string]$Stage, [string]$Target, [string]$Backup, [string[]]$Protected, [string]$Record) {
-    $new = Read-Manifest (Join-Path $Stage 'manifest.json')
-    if (-not $new -or @($new.Files).Count -eq 0) { throw "There is no release in $Stage." }
+# ---- Changes that either happen completely or not at all ----
+#
+# Everything that gets replaced is kept first, together with what each file was and will be (undo.json). While the change
+# is under way a note lies next to the files (update.pending). 'done.txt' in the backup is the moment it counts as finished.
+# If a note is still there later, the job was cut off: it is completed if it was done, and undone otherwise.
+$script:journal = $null
+$missing = 'missing'
 
-    foreach ($file in $new.Files) {
-        $file.Path = Resolve-Inside $Target $file.Path
-        $top = ($file.Path -split '\\')[0]
-        if ($Protected -contains $top) { throw "The release contains $($file.Path), which belongs to the installation. Nothing was changed." }
-        $staged = Join-Path $Stage $file.Path
-        if (-not (Test-Path -LiteralPath $staged) -or (Get-Sha $staged) -ne $file.Sha) { throw "$($file.Path) did not arrive in one piece. Nothing was changed." }
-    }
+function Get-State([string]$Path) { if (Test-Path -LiteralPath $Path) { Get-Sha $Path } else { $missing } }
 
-    if (-not (Test-Path -LiteralPath $Target)) { New-Item -ItemType Directory -Force -Path $Target | Out-Null }
-
-    $recordPath = Join-Path $Target $Record
-    $old = Read-Manifest $recordPath
-    $names = @($new.Files | ForEach-Object Path)
-    $obsolete = @()
-    if ($old) { $obsolete = @($old.Files | ForEach-Object { Resolve-Inside $Target $_.Path } | Where-Object { $names -notcontains $_ -and $Protected -notcontains ($_ -split '\\')[0] }) }
-
-    # Keep everything that is about to be replaced or removed.
-    New-Item -ItemType Directory -Force -Path (Join-Path $Backup 'files') | Out-Null
-    $kept = @(); $added = @()
-    foreach ($name in $names + $obsolete) {
-        $current = Join-Path $Target $name
-        if (Test-Path -LiteralPath $current) { Copy-Checked $current (Join-Path (Join-Path $Backup 'files') $name); $kept += $name } else { $added += $name }
-    }
-    if ($old) { Copy-Checked $recordPath (Join-Path $Backup $Record) }
-    [pscustomobject]@{ Target = $Target; Record = $Record; Kept = $kept; Added = $added; Commit = $new.Commit } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Backup 'undo.json') -Encoding UTF8
-    Stop-IfAsked 'after-backup'
-    Start-Change 'files' $Backup
-
-    try {
-        $done = 0
-        foreach ($name in $names) {
-            Copy-Checked (Join-Path $Stage $name) (Join-Path $Target $name)
-            if (++$done -eq [Math]::Ceiling($names.Count / 2)) { Stop-IfAsked 'half-copied' }
-        }
-        foreach ($name in $obsolete) { $path = Join-Path $Target $name; if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force } }
-        foreach ($file in $new.Files) { if ((Get-Sha (Join-Path $Target $file.Path)) -ne $file.Sha) { throw "$($file.Path) is wrong after copying." } }
-        Stop-IfAsked 'after-copy'
-        Copy-Checked (Join-Path $Stage 'manifest.json') $recordPath
-        Complete-Change
-        # Only a release that went in properly can be gone back from.
-        Set-Content -LiteralPath (Join-Path $Backup 'installed.txt') -Value $new.Commit
-    }
-    catch {
-        $problem = $_
-        Restore-Files $Backup
-        Complete-Change
-        throw "The release was taken back and the previous files are in place. $problem"
-    }
-
-    "Installed $($names.Count) files from $($new.Commit)$(if ($obsolete.Count) { ", removed $($obsolete.Count) old ones" })."
-}
-
-function Restore-Files([string]$Backup) {
-    $undo = Read-Manifest (Join-Path $Backup 'undo.json')
-    if (-not $undo) { throw "$Backup is not a complete backup." }
-
-    # Everything has to be there before anything is changed.
-    foreach ($name in @($undo.Kept)) { if ($name) { $null = Resolve-Inside $undo.Target $name; if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $Backup 'files') $name))) { throw "The backup $Backup is missing $name. Nothing was changed." } } }
-    foreach ($name in @($undo.Added)) { if ($name) { $null = Resolve-Inside $undo.Target $name } }
-
-    foreach ($name in @($undo.Kept)) { if ($name) { Copy-Checked (Join-Path (Join-Path $Backup 'files') $name) (Join-Path $undo.Target $name) } }
-    foreach ($name in @($undo.Added)) { if ($name) { $path = Join-Path $undo.Target $name; if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force } } }
-
-    $record = Join-Path $Backup $undo.Record
-    $target = Join-Path $undo.Target $undo.Record
-    if (Test-Path -LiteralPath $record) { Copy-Checked $record $target } elseif (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
-}
-
-# Puts one file in several places, or in none of them. With $Sources, every target gets its own file.
-function Set-Everywhere([string]$File, [string[]]$Targets, [string]$Backup, [string[]]$Sources) {
+# Each item has To, and From for a copy or nothing for a removal. With -KeepOpen the caller decides when it is finished.
+function Invoke-Change([object[]]$Items, [string]$Backup, [string]$Stamp, [switch]$KeepOpen) {
+    if (Test-Path -LiteralPath $script:journal) { throw "An earlier job is still unfinished ($script:journal)." }
     New-Item -ItemType Directory -Force -Path $Backup | Out-Null
+
     $i = 0
-    $undo = foreach ($target in $Targets) {
+    $entries = @(foreach ($item in $Items) {
         $i++
-        $had = Test-Path -LiteralPath $target
-        if ($had) { Copy-Checked $target (Join-Path $Backup "$i.db") }
-        [pscustomobject]@{ Target = $target; Copy = "$i.db"; Had = $had }
-    }
-    ConvertTo-Json -InputObject @($undo) | Set-Content -LiteralPath (Join-Path $Backup 'undo-copies.json') -Encoding UTF8
-    Start-Change 'copies' $Backup
+        $before = Get-State $item.To
+        if ($before -ne $missing) { Copy-Checked $item.To (Join-Path $Backup "$i.keep") }
+        [pscustomobject]@{ To = $item.To; Keep = "$i.keep"; Before = $before; After = $(if ($item.From) { Get-Sha $item.From } else { $missing }) }
+    })
+    ConvertTo-Json -InputObject $entries | Set-Content -LiteralPath (Join-Path $Backup 'undo.json') -Encoding UTF8
+    Stop-IfAsked 'after-backup'
+
+    [IO.File]::WriteAllText("$script:journal.new", ([pscustomobject]@{ Backup = $Backup; Stamp = $Stamp; Started = (Get-Date -Format s) } | ConvertTo-Json))
+    [IO.File]::Move("$script:journal.new", $script:journal)
 
     try {
         $i = 0
-        foreach ($target in $Targets) { $i++; Stop-IfAsked "copy-$i"; Copy-Checked $(if ($Sources) { $Sources[$i - 1] } else { $File }) $target }
-        Stop-IfAsked 'after-copies'
-        Complete-Change
+        foreach ($item in $Items) {
+            $i++
+            Stop-IfAsked "copy-$i"
+            if ($i -eq [Math]::Ceiling($Items.Count / 2) + 1) { Stop-IfAsked 'half-copied' }
+            if ($item.From) { Copy-Checked $item.From $item.To } elseif (Test-Path -LiteralPath $item.To) { Remove-Item -LiteralPath $item.To -Force }
+        }
+        Stop-IfAsked 'after-copy'
+        foreach ($entry in $entries) { if ((Get-State $entry.To) -ne $entry.After) { throw "$($entry.To) is not what it should be." } }
+        if (-not $KeepOpen) { Complete-Change $Backup }
     }
     catch {
-        $problem = $_
-        Undo-Everywhere $Backup
-        Complete-Change
-        throw "Every copy was put back. $problem"
+        $problem = $_.Exception.Message
+        Undo-Change $Backup
+        throw "Everything was put back. $problem"
     }
 }
 
-function Undo-Everywhere([string]$Backup) {
-    # In two steps: Windows PowerShell hands over a whole JSON list as one object when it is read inside the loop.
-    $entries = Get-Content -LiteralPath (Join-Path $Backup 'undo-copies.json') -Raw | ConvertFrom-Json
+function Complete-Change([string]$Backup) {
+    Set-Content -LiteralPath (Join-Path $Backup 'done.txt') -Value (Get-Date -Format s)
+    Stop-IfAsked 'done'
+    Remove-Item -LiteralPath $script:journal -Force
+}
+
+# Puts back what a change replaced. Refuses if a file is neither the old nor the new one, because then somebody has used it
+# since, and that must not be lost. Can be cut off and started again as often as needed.
+function Undo-Change([string]$Backup) {
+    $entries = Get-Content -LiteralPath (Join-Path $Backup 'undo.json') -Raw | ConvertFrom-Json
+
     foreach ($entry in $entries) {
-        if ($entry.Had) { Copy-Checked (Join-Path $Backup $entry.Copy) $entry.Target }
-        elseif (Test-Path -LiteralPath $entry.Target) { Remove-Item -LiteralPath $entry.Target -Force }
+        $now = Get-State $entry.To
+        if ($now -ne $entry.Before -and $now -ne $entry.After) { throw "$($entry.To) was changed by something else since then, so nothing was put back. The earlier files are in $Backup. Decide by hand which to keep, then remove the update.pending file." }
+        if ($entry.Before -ne $missing -and (Get-State (Join-Path $Backup $entry.Keep)) -ne $entry.Before) { throw "The backup $Backup is damaged, so nothing was put back." }
     }
+
+    $done = Join-Path $Backup 'done.txt'
+    if (Test-Path -LiteralPath $done) { Remove-Item -LiteralPath $done -Force }
+
+    $i = 0
+    foreach ($entry in $entries) {
+        $i++
+        Stop-IfAsked "undo-$i"
+        if ((Get-State $entry.To) -eq $entry.Before) { continue }
+        if ($entry.Before -ne $missing) { Copy-Checked (Join-Path $Backup $entry.Keep) $entry.To } else { Remove-Item -LiteralPath $entry.To -Force }
+    }
+
+    if (Test-Path -LiteralPath $script:journal) { Remove-Item -LiteralPath $script:journal -Force }
+}
+
+function Read-Journal { if (Test-Path -LiteralPath $script:journal) { Get-Content -LiteralPath $script:journal -Raw | ConvertFrom-Json } }
+
+function Repair-Change {
+    $note = Read-Journal
+    if (-not $note) { return }
+
+    if (Test-Path -LiteralPath (Join-Path $note.Backup 'done.txt')) {
+        Remove-Item -LiteralPath $script:journal -Force
+        "An earlier job from $($note.Started) was finished. Only its note was left."
+    }
+    else {
+        Undo-Change $note.Backup
+        "An earlier job was cut off on $($note.Started). Its changes have been undone."
+    }
+}
+
+# The list of copies that puts a release in place. $Protected is never touched.
+function Get-ReleaseItems([string]$Stage, [string]$Target, [string[]]$Protected, [string]$Record) {
+    $manifestPath = Join-Path $Stage 'manifest.json'
+    $new = Read-Manifest $manifestPath
+    if (-not $new -or @($new.Files).Count -eq 0) { throw "There is no release in $Stage." }
+
+    $names = @(foreach ($file in $new.Files) {
+        $name = Resolve-Inside $Target $file.Path
+        if ($Protected -contains ($name -split '\\')[0]) { throw "The release contains $name, which belongs to the installation. Nothing was changed." }
+        $staged = Join-Path $Stage $name
+        if (-not (Test-Path -LiteralPath $staged) -or (Get-Sha $staged) -ne $file.Sha) { throw "$name did not arrive in one piece. Nothing was changed." }
+        $name
+    })
+
+    foreach ($name in $names) { [pscustomobject]@{ From = (Join-Path $Stage $name); To = (Join-Path $Target $name) } }
+
+    $old = Read-Manifest (Join-Path $Target $Record)
+    if ($old) {
+        foreach ($file in $old.Files) {
+            $name = Resolve-Inside $Target $file.Path
+            if ($names -notcontains $name -and $Protected -notcontains ($name -split '\\')[0]) { [pscustomobject]@{ From = $null; To = (Join-Path $Target $name) } }
+        }
+    }
+
+    [pscustomobject]@{ From = $manifestPath; To = (Join-Path $Target $Record) }
 }
 
 function Invoke-Tidy([scriptblock]$Body) {

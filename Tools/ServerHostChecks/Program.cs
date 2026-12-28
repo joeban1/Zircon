@@ -19,7 +19,8 @@ Dictionary<string, Action> checks = new()
     ["A mistake in a host request doesn't stop the game"] = BadRequest,
     ["A damaged database is reported"] = DamagedDatabase,
     ["A record that can't be written never costs the others"] = UnwritableRecord,
-    ["A trial start finds what would stop a real one"] = TrialStart
+    ["A trial start finds what would stop a real one"] = TrialStart,
+    ["A record that can't be written doesn't stop the game"] = UnwritableDuringPlay
 };
 
 if (args.Length == 3 && args[0] != "run") checks["The real window keeps its lock, saves, restarts and confirms a stop"] = null;
@@ -310,6 +311,27 @@ static void UnwritableRecord()
     WaitFor(Ended, "it to stop");
     True(SEnvir.FinalSaveConfirmed, $"It never recovered: {SEnvir.Fault}");
     True(SavedAccounts().Length == 6, $"Only {SavedAccounts().Length} of 6 accounts were saved");
+}
+
+static void UnwritableDuringPlay()
+{
+    Config.DBSaveDelay = TimeSpan.FromMilliseconds(300);
+    Start();
+    AddAccount("fine@example.com");
+    AccountInfo broken = null;
+    OnGameThread(() =>
+    {
+        broken = SEnvir.AccountInfoList.CreateNewObject();
+        broken.EMailAddress = "broken@example.com";
+        broken.Password = null;
+    });
+    WaitFor(() => SEnvir.Fault != null, "a save to fail");
+    True(SEnvir.Phase == EnvirPhase.Running && Listening(), "The game stopped");
+    OnGameThread(() => broken.Password = []);
+    DateTime since = SEnvir.LastSaved;
+    WaitFor(() => SEnvir.LastSaved > since, "a save to work again");
+    Stop();
+    True(SEnvir.FinalSaveConfirmed && SavedAccounts().Length == 2, $"Saved {SavedAccounts().Length} of 2 accounts: {SEnvir.Fault}");
 }
 
 static void TrialStart()

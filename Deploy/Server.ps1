@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Action,
     [Parameter(Mandatory)][string]$Server,
     [Parameter(Mandatory)][string]$Work,
-    [string]$Old, [string]$Client, [string]$Stamp, [string]$Expected, [string]$Hash, [string]$Fail, [switch]$StopFirst
+    [string]$Old, [string]$Client, [string]$Stamp, [string]$Expected, [string]$Hash, [string]$Fail, [string]$Ask, [switch]$StopFirst
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,15 +17,26 @@ $backups = Join-Path $Work 'backups'
 $master = Join-Path $Server 'Database\System.db'
 $players = Join-Path $Server 'Database\Users.db'
 $script:lock = $null
-$script:journal = Join-Path $Server 'update.pending'
+$serverJournal = Join-Path $Server 'update.pending'
 $clientJournal = if ($Client) { Join-Path $Client 'update.pending' }
+$script:journal = $serverJournal
+$cancelled = Join-Path $Work 'cancelled'
 
-function Enter-Lock {
+function Enter-Lock([int]$Wait = 0) {
     # The same file ServerHost holds while it is open. Holding it keeps the server from starting until this is done.
     if ($script:lock) { return }
     if (-not (Test-Path -LiteralPath $Server)) { New-Item -ItemType Directory -Force -Path $Server | Out-Null }
-    try { $script:lock = [IO.File]::Open((Join-Path $Server 'host.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
-    catch { throw 'ServerHost is still open on the server. Stop it and close its window first. Nothing was changed.' }
+    $end = (Get-Date).AddSeconds($Wait)
+    while (-not $script:lock) {
+        try { $script:lock = [IO.File]::Open((Join-Path $Server 'host.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch {
+            if ((Get-Date) -ge $end) { throw 'ServerHost is still open on the server, or another job is running. Stop it and close its window first. Nothing was changed.' }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+
+    # This PC may have given up on a job that only started now. Then it must not go ahead any more.
+    if ($Stamp -and $Action -ne 'result' -and (Test-Path -LiteralPath (Join-Path $cancelled $Stamp))) { throw 'This job was called off in the meantime. Nothing was changed.' }
 }
 
 function Stop-ServerHost {
@@ -71,8 +82,20 @@ try {
     # Uploads that never finished.
     Get-ChildItem -LiteralPath (Join-Path $Work 'incoming') | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -Recurse -Force
 
+    # First the server has to stop, as everything after this needs the lock it holds.
+    if ($Action -eq 'stop' -or $StopFirst) { Stop-ServerHost }
+    if ($Action -in 'install', 'rollback', 'cutover', 'back-to-old', 'publish', 'client') { Enter-Lock }
+    if ($Action -eq 'result') { Enter-Lock 240 }
+
     # Whatever is asked, a job that was cut off is put right first.
-    foreach ($note in @($script:journal, $clientJournal)) { if ($note -and (Test-Path -LiteralPath $note)) { Enter-Lock; Repair-Change $note } }
+    foreach ($note in $serverJournal, $clientJournal) {
+        if (-not $note -or -not (Test-Path -LiteralPath $note)) { continue }
+        Enter-Lock
+        Assert-OldClosed
+        $script:journal = $note
+        Repair-Change
+    }
+    $script:journal = $serverJournal
 
     switch ($Action) {
         'prepare' { }
@@ -86,33 +109,41 @@ try {
             "Free space:   $([Math]::Round((Get-PSDrive -Name $Work.Substring(0, 1)).Free / 1GB, 1)) GB"
         }
 
-        'stop' { Stop-ServerHost }
+        'stop' { }
+
+        # Whether a job got finished. If not, it is called off for good, so that both sides know the same.
+        'result' {
+            $finished = @(Get-ChildItem -LiteralPath $backups -Directory -Filter "$Ask-*" | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'done.txt') })
+            if ($finished.Count) { 'RESULT done' }
+            else {
+                New-Item -ItemType Directory -Force -Path $cancelled | Out-Null
+                Set-Content -LiteralPath (Join-Path $cancelled $Ask) -Value (Get-Date -Format s)
+                'RESULT cancelled'
+            }
+        }
 
         'install' {
             Assert-Space 300
             Expand-Stage
-            if ($StopFirst) { Stop-ServerHost }
-            Enter-Lock
-            $backup = Join-Path $backups "$Stamp-app"
-            Install-Files $stage $Server $backup $protected 'installed.json'
+            $items = @(Get-ReleaseItems $stage $Server $protected 'installed.json')
+            Invoke-Change $items (Join-Path $backups "$Stamp-app") $Stamp
+            "Installed $((Read-Manifest (Join-Path $Server 'installed.json')).Commit)."
             Invoke-Tidy { Remove-Item -LiteralPath $stage -Recurse -Force; Remove-OldBackups $backups 'app' 3 }
         }
 
         'rollback' {
-            Enter-Lock
-            $backup = Get-ChildItem -LiteralPath $backups -Directory | Where-Object { $_.Name -match '^\d{8}-\d{6}-app$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'installed.json')) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'installed.txt')) } | Sort-Object Name -Descending | Select-Object -First 1
-            if (-not $backup) { throw 'There is no earlier release to go back to.' }
-            Start-Change 'files' $backup.FullName
-            Restore-Files $backup.FullName
-            Complete-Change
-            Invoke-Tidy { Rename-Item -LiteralPath $backup.FullName -NewName ($backup.Name -replace 'app$', 'used'); Remove-OldBackups $backups 'used' 1 }
+            # The first release has nothing before it, and undoing that would leave no server at all.
+            $backup = Get-ChildItem -LiteralPath $backups -Directory | Where-Object { $_.Name -match '^\d{8}-\d{6}-app$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'done.txt')) } | Sort-Object Name -Descending | Select-Object -First 1
+            if (-not $backup -or -not (Get-Content -LiteralPath (Join-Path $backup.FullName 'undo.json') -Raw | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.To -like '*\installed.json' -and $_.Before -ne $missing })) { throw 'There is no earlier release to go back to.' }
+
+            [IO.File]::WriteAllText($script:journal, ([pscustomobject]@{ Backup = $backup.FullName; Stamp = $Stamp; Started = (Get-Date -Format s) } | ConvertTo-Json))
+            Undo-Change $backup.FullName
             "Back to $((Read-Manifest (Join-Path $Server 'installed.json')).Commit). The database and settings were not touched."
         }
 
         'cutover' {
             Assert-Space 300
             Assert-OldClosed
-            Enter-Lock
             if (-not (Test-Path -LiteralPath (Join-Path $Server 'ServerHost.exe'))) { throw 'Install the new server first, with Deploy-Server.ps1.' }
             if (Test-Path -LiteralPath $players) { throw 'The new server already has player data. Nothing was changed.' }
 
@@ -120,33 +151,32 @@ try {
                 if (-not (Test-Path -LiteralPath (Join-Path $Old $name))) { throw "$name is missing in the old folder. Nothing was changed." }
             }
 
-            # Users.db goes last: it is what marks the move as finished. Store holds payments that were not handled yet.
+            # Store holds payments that were not handled yet.
             $folders = @('Config', 'Translations', 'Database\Store' | ForEach-Object { Join-Path $Old $_ } | Where-Object { Test-Path -LiteralPath $_ })
             $files = @(Get-ChildItem -LiteralPath $folders -Recurse -File | ForEach-Object { $_.FullName.Substring($Old.TrimEnd('\').Length + 1) })
             $files += 'Logs.txt', 'Chat Logs.txt' | Where-Object { Test-Path -LiteralPath (Join-Path $Old $_) }
             $files += 'Server.ini', 'Database\System.db', 'Database\Users.db'
-            Set-Everywhere '' @($files | ForEach-Object { Join-Path $Server $_ }) (Join-Path $backups "$Stamp-cutover") @($files | ForEach-Object { Join-Path $Old $_ })
+            Invoke-Change @($files | ForEach-Object { [pscustomobject]@{ From = (Join-Path $Old $_); To = (Join-Path $Server $_) } }) (Join-Path $backups "$Stamp-cutover") $Stamp
 
-            Set-Content -LiteralPath (Join-Path $Old 'MOVED.txt') -Encoding UTF8 -Value "The live server moved to $Server on $(Get-Date -Format g). Starting Server.exe here would run on old player data. Back-To-Old.ps1 brings the current data back first."
+            Invoke-Tidy { Set-Content -LiteralPath (Join-Path $Old 'MOVED.txt') -Encoding UTF8 -Value "The live server moved to $Server on $(Get-Date -Format g). Starting Server.exe here would run on old player data. Back-To-Old.ps1 brings the current data back first." }
             "Moved $($files.Count) files. The old folder still has everything, but is out of date from now on."
         }
 
         'back-to-old' {
             Assert-Installed
             Assert-OldClosed
-            Enter-Lock
-            $backup = Join-Path $backups "$Stamp-old"
-            New-Item -ItemType Directory -Force -Path $backup | Out-Null
+
             $files = @()
             $store = Join-Path $Server 'Database\Store'
             if (Test-Path -LiteralPath $store) { $files += Get-ChildItem -LiteralPath $store -Recurse -File | ForEach-Object { $_.FullName.Substring($Server.TrimEnd('\').Length + 1) } }
             $files += 'Database\System.db', 'Database\Users.db'
-            Set-Everywhere '' @($files | ForEach-Object { Join-Path $Old $_ }) $backup @($files | ForEach-Object { Join-Path $Server $_ })
 
-            # Without its player data the new server can't be started by mistake, and a later cutover can run again.
-            $parked = Join-Path $Server "Database\before-$Stamp"
-            New-Item -ItemType Directory -Force -Path $parked | Out-Null
-            foreach ($name in 'Users.db', 'System.db') { Move-Item -LiteralPath (Join-Path $Server "Database\$name") -Destination $parked }
+            # The data moves in one go: afterwards only the old server has it, so the two can never both be played on.
+            # The backup keeps a copy of all of it.
+            $items = @($files | ForEach-Object { [pscustomobject]@{ From = (Join-Path $Server $_); To = (Join-Path $Old $_) } })
+            $items += $files | ForEach-Object { [pscustomobject]@{ From = $null; To = (Join-Path $Server $_) } }
+            Invoke-Change $items (Join-Path $backups "$Stamp-old") $Stamp
+
             Remove-Item -LiteralPath (Join-Path $Old 'MOVED.txt') -Force -ErrorAction SilentlyContinue
             'The current data is back in the old folder. Start Server.exe there.'
         }
@@ -162,33 +192,29 @@ try {
             Assert-Installed
             $file = "$stage.db"
             if ((Get-Sha $file) -ne $Hash) { throw 'The upload did not arrive in one piece. Nothing was changed.' }
-            Enter-Lock
-
             if ((Get-Sha $master) -ne $Expected) { throw "The server's database changed after you got your copy. Get the latest first. Nothing was changed." }
 
-            'Checking against the player data...'
+            'Checking against the player data, with a trial start...'
             & (Join-Path $Server 'DatabaseTool.exe') check $master $file --players $players --config (Join-Path $Server 'Server.ini')
             if ($LASTEXITCODE -ne 0) { throw 'This database would harm the players or stop the server. Nothing was changed.' }
 
             $backup = Join-Path $backups "$Stamp-db"
             Copy-Checked $players (Join-Path $backup 'Users.db')
-            Set-Everywhere $file @($master, (Join-Path $Client 'Data\System.db')) $backup
-            Invoke-Tidy { Remove-Item -LiteralPath $file -Force; Remove-OldBackups $backups 'db' 10 }
+            Invoke-Change @($master, (Join-Path $Client 'Data\System.db') | ForEach-Object { [pscustomobject]@{ From = $file; To = $_ } }) $backup $Stamp
             'The server and its client copy have the new database.'
+            Invoke-Tidy { Remove-Item -LiteralPath $file -Force; Remove-OldBackups $backups 'db' 10 }
         }
 
         'client' {
             Assert-Space 300
             Expand-Stage
             if (-not (Test-Free (Join-Path $Client 'Zircon.exe'))) { throw 'The game client is open on the server. Close it first. Nothing was changed.' }
-            Enter-Lock
             Assert-OldClosed
             $script:journal = $clientJournal
-            Install-Files $stage $Client (Join-Path $backups "$Stamp-client") $clientProtected 'client-installed.json'
+            Invoke-Change @(Get-ReleaseItems $stage $Client $clientProtected 'client-installed.json') (Join-Path $backups "$Stamp-client") $Stamp
+            'The server has the new client.'
             Invoke-Tidy { Remove-Item -LiteralPath $stage -Recurse -Force; Remove-OldBackups $backups 'client' 3 }
         }
-
-        'client-hash' { "HASH $(Get-Sha (Join-Path $Client 'Zircon.dll'))" }
 
         default { throw "Unknown action $Action." }
     }

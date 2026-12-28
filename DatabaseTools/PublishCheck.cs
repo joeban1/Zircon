@@ -86,7 +86,8 @@ public static class PublishCheck
     {
         foreach (RawTable table in database.Tables.Where(x => x.Records.Count > 0))
         {
-            if (!ReferenceCatalog.Types.TryGetValue(table.Name, out Type type))
+            //The full name has to match too. The server skips a table it can't place, and then deletes whatever used it.
+            if (!ReferenceCatalog.Types.TryGetValue(table.Name, out Type type) || type.FullName != table.TypeName)
             {
                 report.Errors.Add($"This version of the server doesn't know the table {table.Name} and would drop it.");
                 continue;

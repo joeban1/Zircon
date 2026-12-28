@@ -3,6 +3,10 @@ param([Parameter(Mandatory)][string]$Output)
 . (Join-Path $PSScriptRoot 'Common.ps1')
 
 Invoke-Script {
+    # A publish that was cut off has to be settled first, or this could fetch a file that is about to be replaced.
+    $root = Join-Path (Split-Path -Parent $Output) 'PublishBackups'
+    if (Test-Path -LiteralPath $root) { Resolve-Journal (Join-Path $root 'update.pending') }
+
     'Asking the server. This takes about a minute.'
     $answer = Invoke-Server 'master'
     $path = ($answer | Where-Object { $_ -like 'PATH *' }).Substring(5)

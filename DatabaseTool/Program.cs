@@ -1,5 +1,9 @@
+using System.ComponentModel;
+using System.Reflection;
+using Library;
 using Library.SystemModels;
 using MirDB;
+using Server.Envir;
 using Zircon.DatabaseTools;
 
 //Exit codes: 0 fine, 1 problems found, 2 could not run.
@@ -53,7 +57,7 @@ static int Check(string[] args)
     RawDatabase current = RawDatabase.Load(args[0]), candidate = RawDatabase.Load(args[1]);
     CheckReport report = PublishCheck.Run(current, candidate, players == null ? null : RawDatabase.Load(players), config == null ? [] : ConfigLinks(config));
 
-    if (players != null) TryLoading(args[1], players, config, report);
+    if (players != null) TryStarting(args[0], args[1], players, config, report);
 
     foreach (string line in report.Lines()) Console.WriteLine(line);
     return report.Passed ? 0 : 1;
@@ -73,55 +77,72 @@ static IEnumerable<(string, string, int)> ConfigLinks(string path)
                 yield return (name, nameof(MapRegion), index);
 }
 
-//The last word is the server's own loader, on copies in a temporary folder.
-static void TryLoading(string system, string users, string config, CheckReport report)
+//The last word is the server itself. It starts on copies in a temporary folder, with the real settings and maps, and does
+//everything a real start does short of opening the network. This finds things no rule here knows about.
+static void TryStarting(string current, string candidate, string users, string config, CheckReport report)
 {
-    string folder = Directory.CreateTempSubdirectory("zircon-check-").FullName;
+    if (config == null)
+    {
+        report.Warnings.Add("Starting the server with it was not tried, because there are no settings to start with.");
+        return;
+    }
+
+    LoadSettings(config);
+
+    if (!Directory.Exists(Config.MapPath))
+    {
+        report.Errors.Add($"The maps in {Config.MapPath} can't be found, so starting the server can't be tried.");
+        return;
+    }
+
+    Trial trial;
 
     try
     {
-        File.Copy(system, Path.Combine(folder, "System.db"));
-        File.Copy(users, Path.Combine(folder, "Users.db"));
-
-        Session session = new(SessionMode.Users, folder + "\\", folder + "\\") { BackUp = false };
-        session.Initialize(ReferenceCatalog.Assemblies);
-
-        report.Notes.Add($"The server's own loader opened both files (version {session.SystemDatabaseVersion}).");
-
-        if (config == null)
-        {
-            report.Warnings.Add("Starting the server with it was not tried, because there are no settings to start with.");
-            return;
-        }
-
-        //Now everything a real start does, short of opening the network. This finds things no rule here knows about.
-        string home = Path.GetDirectoryName(Path.GetFullPath(config));
-        Environment.CurrentDirectory = home;
-
-        foreach (string line in File.ReadAllLines(config))
-            if (line.StartsWith("MapPath=")) Server.Envir.Config.MapPath = line[8..];
-
-        if (!Directory.Exists(Server.Envir.Config.MapPath))
-        {
-            report.Errors.Add($"The maps in {Server.Envir.Config.MapPath} can't be found, so starting the server can't be tried.");
-            return;
-        }
-
-        Server.Envir.SEnvir.TryStart(folder);
-
-        List<string> missing = [.. Server.Envir.SEnvir.Logs.Where(x => x.Contains("Bad ", StringComparison.Ordinal) || x.Contains("not found", StringComparison.OrdinalIgnoreCase)).Take(5)];
-        foreach (string line in missing) report.Warnings.Add("While starting: " + line);
-        report.Notes.Add("A trial start of the server worked.");
+        trial = Trial.Run(candidate, users, config);
     }
     catch (Exception ex)
     {
         report.Errors.Add($"The server can't start with these files: {ex.GetBaseException().Message}");
         Console.Error.WriteLine(ex);
+        return;
     }
-    finally
+
+    report.Notes.Add("A trial start of the server worked.");
+
+    if (trial.Removed.Count == 0 && trial.NowhereToStart.Count == 0) return;
+
+    //Something is off. It only counts if it isn't already so today.
+    Trial today = Trial.Run(current, users, config);
+
+    foreach (IGrouping<string, (string Table, int Index)> lost in trial.Removed.Except(today.Removed).GroupBy(x => x.Table))
+        report.Errors.Add($"Starting the server with it deletes {lost.Count()} {lost.Key} from the players (#{string.Join(", #", lost.Take(8).Select(x => x.Index))}).");
+
+    foreach (MirClass name in trial.NowhereToStart.Except(today.NowhereToStart))
+        report.Errors.Add($"A new {name} would have nowhere to start. That needs a safe zone for the class with a usable bind region.");
+}
+
+//Read by hand, because the normal way reads and writes next to this program.
+static void LoadSettings(string path)
+{
+    Dictionary<string, PropertyInfo> settings = typeof(Config).GetProperties(BindingFlags.Public | BindingFlags.Static).ToDictionary(x => x.Name);
+
+    foreach (string line in File.ReadAllLines(path))
     {
-        Directory.Delete(folder, true);
+        int equals = line.IndexOf('=');
+        if (equals <= 0 || !settings.TryGetValue(line[..equals], out PropertyInfo setting)) continue;
+
+        try
+        {
+            setting.SetValue(null, TypeDescriptor.GetConverter(setting.PropertyType).ConvertFromString(line[(equals + 1)..]));
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException or NotSupportedException)
+        {
+            //The server keeps its default for a value it can't read, and so does this.
+        }
     }
+
+    Config.MapPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), Config.MapPath ?? ""));
 }
 
 static int Import(string folder, string type, string json)
@@ -129,4 +150,45 @@ static int Import(string folder, string type, string json)
     List<string> problems = JsonTransfer.ImportInThisProcess(folder, type, json);
     foreach (string problem in problems) Console.WriteLine("PROBLEM " + problem);
     return problems.Count == 0 ? 0 : 1;
+}
+
+internal sealed record Trial(HashSet<(string Table, int Index)> Removed, HashSet<MirClass> NowhereToStart)
+{
+    public static Trial Run(string system, string users, string config)
+    {
+        string folder = Directory.CreateTempSubdirectory("zircon-trial-").FullName, home = Environment.CurrentDirectory;
+
+        try
+        {
+            string database = Path.Combine(folder, "Database"), experience = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(config)), "Config", "ExperienceList.txt");
+            Directory.CreateDirectory(database);
+            Directory.CreateDirectory(Path.Combine(folder, "Config"));
+            File.Copy(system, Path.Combine(database, "System.db"));
+            File.Copy(users, Path.Combine(database, "Users.db"));
+            if (File.Exists(experience)) File.Copy(experience, Path.Combine(folder, "Config", "ExperienceList.txt"));
+
+            //Anything the server writes while starting ends up in the temporary folder.
+            Environment.CurrentDirectory = folder;
+
+            HashSet<(string, int)> removed = [.. RawDatabase.Load(Path.Combine(database, "Users.db")).Tables.SelectMany(x => x.Records.Select(r => (x.Name, r.Index)))];
+            HashSet<MirClass> nowhere = [];
+
+            SEnvir.TryStart(database, () =>
+            {
+                foreach (Type type in SEnvir.Session.GetRecordTypes(false))
+                    foreach (DBObject record in SEnvir.Session.GetRecords(type))
+                        if (!record.IsTemporary) removed.Remove((type.Name, record.Index));
+
+                foreach ((MirClass name, RequiredClass flag) in new[] { (MirClass.Warrior, RequiredClass.Warrior), (MirClass.Wizard, RequiredClass.Wizard), (MirClass.Taoist, RequiredClass.Taoist), (MirClass.Assassin, RequiredClass.Assassin) })
+                    if (!SEnvir.SafeZoneInfoList.Binding.Any(x => (x.StartClass & flag) == flag && SEnvir.EnsureSafeZoneBindPoints(x))) nowhere.Add(name);
+            });
+
+            return new Trial(removed, nowhere);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = home;
+            Directory.Delete(folder, true);
+        }
+    }
 }

@@ -38,6 +38,7 @@ internal sealed class LiveDataView : UserControl
     };
 
     private DateTime _taken;
+    private int _request;
 
     public LiveDataView()
     {
@@ -63,10 +64,16 @@ internal sealed class LiveDataView : UserControl
     {
         (string name, Func<IEnumerable> records, string[] fields) = Tables[_table.SelectedIndex];
 
+        int request = ++_request;
+
         bool asked = SEnvir.TryRunOnGameThread(() =>
         {
             DataTable table = Copy(name, records(), fields);
-            BeginInvoke(() => Show(table));
+            BeginInvoke(() =>
+            {
+                //Somebody may have picked another table in the meantime.
+                if (request == _request) Show(table);
+            });
         });
 
         if (!asked) _grid.DataSource = null;

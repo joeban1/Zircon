@@ -67,7 +67,8 @@ namespace Server.Envir
         /// Loads a database and prepares the world as a real start would, without opening the network or saving.
         /// Throws what a real start would have run into. Only for a separate process and a copy of the files.
         /// </summary>
-        public static void TryStart(string databaseFolder)
+        /// <param name="inspect">Looks at the world just before it is taken down again.</param>
+        public static void TryStart(string databaseFolder, Action inspect = null)
         {
             if (Phase != EnvirPhase.Stopped || EnvirThread != null) throw new InvalidOperationException("The server is running.");
 
@@ -77,6 +78,7 @@ namespace Server.Envir
             {
                 Now = Time.Now;
                 StartEnvir();
+                inspect?.Invoke();
             }
             finally
             {

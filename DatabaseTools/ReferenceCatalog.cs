@@ -57,6 +57,11 @@ public static class ReferenceCatalog
     /// <summary>Links from anywhere to game data.</summary>
     public static readonly IReadOnlyList<LinkField> LinksToGameData = Links.Where(x => !IsPlayerData(Types[x.Target])).ToArray();
 
+    private static readonly Dictionary<(string, string), string> Targets = Links.Where(x => !IsPlainNumber(x)).ToDictionary(x => (x.Owner, x.Column), x => x.Target);
+
+    /// <summary>The table a stored link points into, or null if the field isn't a link.</summary>
+    public static string LinkTarget(string table, string column) => Targets.GetValueOrDefault((table, column));
+
     public static bool IsPlainNumber(LinkField link) => Array.IndexOf(PlainNumbers, link) >= 0;
 
     private static LinkField Plain(string owner, string column, string target)

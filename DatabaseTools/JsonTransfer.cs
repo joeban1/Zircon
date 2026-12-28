@@ -115,8 +115,8 @@ public static class JsonTransfer
                 RawRecord linked = target.Find(index);
                 if (linked == null) continue;
 
-                string name = target.Identity(linked);
-                if (target.CountIdentity(name) > 1) yield return $"{link.Owner} #{record.Index} links to '{name}' as its {link.Column}, but {target.CountIdentity(name)} records have that name.";
+                int same = after.SameExportName(target, linked).Count;
+                if (same > 1) yield return $"{link.Owner} #{record.Index} links to '{after.ExportName(target, linked)}' as its {link.Column}, but {same} records have that name.";
             }
         }
     }
@@ -133,7 +133,8 @@ public static class JsonTransfer
     private static List<string> ImportTyped<T>(string folder, string jsonPath) where T : DBObject, new()
     {
         string database = Path.Combine(folder, "Database", "System.db");
-        RawTable before = RawDatabase.Load(database).Table(typeof(T).Name);
+        RawDatabase original = RawDatabase.Load(database);
+        RawTable before = original.Table(typeof(T).Name);
 
         Session session = new(SessionMode.System, Path.Combine(folder, "Database") + "\\", folder + "\\") { BackUp = false };
         session.Initialize(ReferenceCatalog.Assemblies);
@@ -153,14 +154,12 @@ public static class JsonTransfer
         foreach (IGrouping<T, T> twice in rows.GroupBy(x => x).Where(x => x.Count() > 1))
             problems.Add($"{twice.Count()} rows in the file all match {Profile.Name(twice.Key)} #{twice.Key.Index}, so they would overwrite each other.");
 
-        Dictionary<string, List<int>> names = before.Records.GroupBy(x => ReferenceCatalog.Identity(before, x)).ToDictionary(x => x.Key, x => x.Select(r => r.Index).ToList());
-
         foreach (T row in rows.Distinct())
         {
             RawRecord old = before.Find(row.Index);
             if (old == null) continue;
 
-            List<int> same = names[ReferenceCatalog.Identity(before, old)];
+            IReadOnlyList<int> same = original.SameExportName(before, old);
 
             if (same.Count > 1)
                 problems.Add($"{Profile.Name(row)} is the name of {same.Count} records (#{string.Join(", #", same)}), so it isn't clear which one to change.");

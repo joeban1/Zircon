@@ -1814,11 +1814,12 @@ namespace Server.Envir
 
                 WebServer.Save();
             }
-            catch
+            catch (Exception ex)
             {
-                //Otherwise shutdown waits for a save that never started.
+                //The file on disk is still the last good one, so people can keep playing while this is looked into.
                 Saving = false;
-                throw;
+                ReportSaveFault(ex);
+                return;
             }
 
             Thread saveThread = new Thread(CommitChanges) { IsBackground = true };

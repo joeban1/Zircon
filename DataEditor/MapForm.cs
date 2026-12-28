@@ -118,14 +118,27 @@ internal sealed class MapForm : Form
             return false;
         }
 
-        if (!IsWholeMap(path))
+        if (MapSize(path) is not { } size)
         {
             MessageBox.Show(this, $"This map file is damaged or not a map:\n{path}", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
 
         _region = null;
+        _map.Cells = null;
         _map.Load(region.Map.FileName);
+
+        if (_map.Cells == null || _map.Width != size.Width || _map.Height != size.Height)
+        {
+            _map.Width = _map.Height = 0;
+            _map.Selection.Clear();
+            _map.TextureValid = false;
+            Text = "Map";
+            UpdateScrollBars();
+            MessageBox.Show(this, $"This map file could not be read:\n{path}", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
         _region = region;
         _original = [.. region.GetPoints(_map.Width)];
         _map.Selection = [.. _original];
@@ -138,15 +151,15 @@ internal sealed class MapForm : Form
     }
 
     /// <summary>The loader keeps the previous map if it can't read a file, and then cells would go to the wrong places.</summary>
-    private static bool IsWholeMap(string path)
+    private static Size? MapSize(string path)
     {
         using BinaryReader reader = new(File.OpenRead(path));
-        if (reader.BaseStream.Length < 28) return false;
+        if (reader.BaseStream.Length < 28) return null;
 
         reader.BaseStream.Seek(22, SeekOrigin.Begin);
         int width = reader.ReadInt16(), height = reader.ReadInt16();
 
-        return width > 0 && height > 0 && reader.BaseStream.Length >= 28 + width / 2 * (height / 2) * 3L + width * height * 14L;
+        return width > 0 && height > 0 && reader.BaseStream.Length >= 28 + width / 2 * (height / 2) * 3L + width * height * 14L ? new Size(width, height) : null;
     }
 
     private void Centre()

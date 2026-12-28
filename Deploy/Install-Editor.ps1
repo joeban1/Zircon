@@ -8,8 +8,9 @@ Invoke-Script {
     if (-not (Test-Free (Join-Path $settings.Editor 'DataEditor.exe'))) { throw 'The Data Editor is open. Close it first.' }
 
     $script:journal = Join-Path $settings.Editor 'update.pending'
-    Repair-Change $script:journal
-    Install-Files $release $settings.Editor (Join-Path $repo "artifacts\editor-backups\$stamp-editor") @('DataEditor.json', 'EditorErrors.txt', 'update.pending', 'editor-installed.json') 'editor-installed.json'
+    New-Item -ItemType Directory -Force -Path $settings.Editor | Out-Null
+    Repair-Change
+    Invoke-Change @(Get-ReleaseItems $release $settings.Editor @('DataEditor.json', 'EditorErrors.txt', 'update.pending', 'editor-installed.json') 'editor-installed.json') (Join-Path $repo "artifacts\editor-backups\$stamp-editor") $stamp
     Invoke-Tidy { Remove-OldBackups (Join-Path $repo 'artifacts\editor-backups') 'editor' 3 }
 
     $file = Join-Path $settings.Editor 'DataEditor.json'

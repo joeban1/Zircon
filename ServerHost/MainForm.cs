@@ -331,6 +331,7 @@ internal sealed class MainForm : Form
 
     private static string Apply(ConfigObject config)
     {
+        Dictionary<System.Reflection.PropertyInfo, object> before = config.Changes().ToDictionary(x => x, x => x.GetValue(null));
         List<string> changed = config.Apply();
         if (changed.Any(x => x.EndsWith("Rate"))) SEnvir.ServerBuffChanged = true;
         if (changed.Contains(nameof(Config.VersionPath))) Config.LoadVersion();
@@ -341,7 +342,10 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return $"The settings are in use until the server closes, but could not be written to Server.ini. {ex.Message}";
+            //What runs and what is in the file must not drift apart.
+            foreach ((System.Reflection.PropertyInfo setting, object value) in before) setting.SetValue(null, value);
+            if (changed.Contains(nameof(Config.VersionPath))) Config.LoadVersion();
+            return $"Server.ini could not be written, so nothing was changed. {ex.Message}";
         }
 
         SEnvir.Log(changed.Count == 0 ? "Settings saved, nothing changed." : $"Settings changed: {string.Join(", ", changed)}.");

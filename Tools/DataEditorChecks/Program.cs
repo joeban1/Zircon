@@ -572,6 +572,17 @@ void Json()
         Same(price + 1, ((ItemInfo)editor.Session.FindRecord(typeof(ItemInfo), item.Index)).Price, "Price after accepting");
     }
 
+    //Two shop rows for two items that share a name look the same in a file.
+    EditorSession twinShop = Fresh();
+    ItemInfo first = (ItemInfo)twinShop.Add(TypeModel.Of(typeof(ItemInfo)), new Dictionary<string, object> { ["ItemName"] = "Twin" }), second = (ItemInfo)twinShop.Add(TypeModel.Of(typeof(ItemInfo)), new Dictionary<string, object> { ["ItemName"] = "Twin" });
+    twinShop.Add(TypeModel.Of(typeof(StoreInfo)), new Dictionary<string, object> { ["Item"] = first, ["Price"] = 10 });
+    StoreInfo row = (StoreInfo)twinShop.Add(TypeModel.Of(typeof(StoreInfo)), new Dictionary<string, object> { ["Item"] = second, ["Price"] = 20 });
+    twinShop.Save();
+    string twinFile = Path.Combine(root, "twins.json");
+    JsonTransfer.Export(twinShop.Session, typeof(StoreInfo), [row], twinFile);
+    File.WriteAllText(twinFile, File.ReadAllText(twinFile).Replace("\"Price\": 20", "\"Price\": 99"));
+    True(!JsonTransfer.Try(twinShop, typeof(StoreInfo), twinFile).Allowed, "A price went to the first of two items with the same name");
+
     File.WriteAllText(json, "[{\"Item\": \"No Such Item\"}]");
     True(!JsonTransfer.Try(editor, typeof(StoreInfo), json).Allowed, "A link to nothing was imported");
     True(!JsonTransfer.CanImport(typeof(MapRegion)), "Regions can be imported although their cells aren't in the file");
@@ -590,6 +601,15 @@ void CheckPasses()
 
 void CheckCatches()
 {
+    //A table under a name the server can't place. Its short name still looks right.
+    string renamed = Path.Combine(root, "renamed.db");
+    byte[] data = File.ReadAllBytes(source), name = System.Text.Encoding.UTF8.GetBytes("Library.SystemModels.QuestInfo");
+    int at = data.AsSpan().IndexOf([(byte)name.Length, .. name]);
+    True(at > 0, "The table name wasn't found");
+    data[at + 1] = (byte)'l';
+    File.WriteAllBytes(renamed, data);
+    True(PublishCheck.Run(RawDatabase.Load(source), RawDatabase.Load(renamed), null).Errors.Any(x => x.Contains("QuestInfo")), "A table the server would skip got through");
+
     //The things the old editor could do.
     EditorSession inserted = Fresh();
     inserted.Session.InsertObjectAfter<ItemInfo>(20);
