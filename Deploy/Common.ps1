@@ -12,47 +12,51 @@ $repo = Split-Path -Parent $PSScriptRoot
 $sshOptions = @('-q', '-i', $settings.SshKey, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15')
 if ($settings.JumpHost) { $sshOptions += @('-o', "ProxyCommand=ssh -q -i $($settings.SshKey) -o BatchMode=yes -W %h:%p $($settings.JumpHost)") }
 
-function Send-File([string]$From, [string]$To) {
-    & scp @sshOptions $From "$($settings.Vm):/$($To -replace '\\', '/')"
-    if ($LASTEXITCODE -ne 0) { throw "Copying $(Split-Path -Leaf $From) to the server failed." }
-}
-
 function Receive-File([string]$From, [string]$To) {
     & scp @sshOptions "$($settings.Vm):/$($From -replace '\\', '/')" $To
     if ($LASTEXITCODE -ne 0) { throw 'Copying from the server failed.' }
 }
 
-function Invoke-Server([string]$Action, [string]$Hash, [string]$Expected) {
-    # Paths on the server can't contain spaces, because they go through several shells on the way.
+# Sends the server script, with an upload if there is one, and runs it. Logging in to a busy server can take 15 seconds,
+# so everything goes in one copy and one command.
+function Invoke-Server([string]$Action, [string]$Upload, [string]$Expected, [switch]$StopFirst) {
+    foreach ($path in $settings.VmServer, $settings.VmWork, $settings.VmOldServer, $settings.VmClient) { if ($path -match '\s') { throw "Folders on the server can't have spaces in their name, because they go through several shells on the way: $path" } }
+
+    $bundle = Join-Path ([IO.Path]::GetTempPath()) "zircon-$stamp-$PID"
+    $folder = Join-Path $bundle (Split-Path -Leaf $settings.VmWork)
+    $hash = ''
+
+    try {
+        New-Item -ItemType Directory -Force -Path (Join-Path $folder 'incoming') | Out-Null
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Files.ps1'), (Join-Path $PSScriptRoot 'Server.ps1') -Destination $folder
+        if ($Upload) {
+            $name = Join-Path (Join-Path $folder 'incoming') "$stamp$([IO.Path]::GetExtension($Upload))"
+            Copy-Item -LiteralPath $Upload -Destination $name
+            $hash = Get-Sha $name
+        }
+
+        & scp @sshOptions -r $folder "$($settings.Vm):/$((Split-Path -Parent $settings.VmWork).TrimEnd('\') -replace '\\', '/')/"
+        if ($LASTEXITCODE -ne 0) { throw 'The server can not be reached, or it refused the files.' }
+    }
+    finally { Remove-Item -LiteralPath $bundle -Recurse -Force -ErrorAction SilentlyContinue }
+
     $command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $($settings.VmWork)\Server.ps1 -Action $Action -Server $($settings.VmServer) -Work $($settings.VmWork) -Stamp $stamp"
     if ($settings.VmOldServer) { $command += " -Old $($settings.VmOldServer)" }
     if ($settings.VmClient) { $command += " -Client $($settings.VmClient)" }
-    if ($Hash) { $command += " -Hash $Hash" }
+    if ($hash) { $command += " -Hash $hash" }
     if ($Expected) { $command += " -Expected $Expected" }
+    if ($StopFirst) { $command += ' -StopFirst' }
     if ($env:ZIRCON_FAIL_ON_SERVER) { $command += " -Fail $env:ZIRCON_FAIL_ON_SERVER" }
 
-    & ssh @sshOptions $settings.Vm $command
-    if ($LASTEXITCODE -ne 0) { throw "The server refused '$Action'. The line above says why." }
+    & ssh -n @sshOptions $settings.Vm $command
+    if ($LASTEXITCODE -ne 0) { throw "The server refused '$Action', or the connection was lost. The lines above say why. Status.ps1 shows how things stand." }
 }
 
-function Connect-Server {
-    foreach ($path in $settings.VmServer, $settings.VmWork, $settings.VmOldServer, $settings.VmClient) { if ($path -match '\s') { throw "Folders on the server can't have spaces in their name: $path" } }
-
-    & ssh @sshOptions $settings.Vm "cmd /c if not exist $($settings.VmWork) mkdir $($settings.VmWork)"
-    if ($LASTEXITCODE -ne 0) { throw 'The server can not be reached.' }
-    foreach ($name in 'Files.ps1', 'Server.ps1') { Send-File (Join-Path $PSScriptRoot $name) "$($settings.VmWork)\$name" }
-    Invoke-Server 'prepare'
-}
-
-function Send-Release([string]$Folder) {
-    $zip = Join-Path ([IO.Path]::GetTempPath()) "zircon-$stamp.zip"
-    try {
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [IO.Compression.ZipFile]::CreateFromDirectory($Folder, $zip)
-        Send-File $zip "$($settings.VmWork)\incoming\$stamp.zip"
-        Get-Sha $zip
-    }
-    finally { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+function New-Zip([string]$Folder) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = Join-Path ([IO.Path]::GetTempPath()) "zircon-release-$stamp-$PID.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($Folder, $zip)
+    $zip
 }
 
 function Invoke-Script([scriptblock]$Body) {

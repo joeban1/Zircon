@@ -44,6 +44,9 @@ internal static class HostConfig
     {
         List<string> problems = [];
 
+        //Left by a deploy script. Some files may be from one version and some from another.
+        if (File.Exists("update.pending")) problems.Add("An update was cut off half way. Run Status.ps1 on your PC, which puts it right.");
+
         foreach (string file in new[] { @"Database\System.db", @"Database\Users.db", "Server.ini", @"Config\ExperienceList.txt" })
             if (!File.Exists(file)) problems.Add($"{Path.GetFullPath(file)} is missing.");
 

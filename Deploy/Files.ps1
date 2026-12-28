@@ -13,6 +13,33 @@ function Test-Free([string]$Path) {
 function Stop-IfAsked([string]$Step) {
     # Lets a rehearsal break things on purpose.
     if ($env:ZIRCON_FAIL_AT -eq $Step -or $script:Fail -eq $Step) { throw "Stopped on purpose at '$Step'." }
+    # Like a lost connection: Windows ends the script on the spot and nothing below gets to run.
+    if ($script:Fail -eq "kill-$Step") { Stop-Process -Id $PID -Force; Start-Sleep 10 }
+}
+
+# A note next to the files that are being changed. If it is still there later, the job was cut off and has to be undone.
+$script:journal = $null
+
+function Start-Change([string]$Kind, [string]$Backup) {
+    if (-not $script:journal) { throw 'There is no place to note the change.' }
+    $text = [pscustomobject]@{ Kind = $Kind; Backup = $Backup; Started = (Get-Date -Format s) } | ConvertTo-Json
+    [IO.File]::WriteAllText("$script:journal.new", $text)
+    if (Test-Path -LiteralPath $script:journal) { Remove-Item -LiteralPath $script:journal -Force }
+    [IO.File]::Move("$script:journal.new", $script:journal)
+}
+
+function Complete-Change { Remove-Item -LiteralPath $script:journal -Force }
+
+function Repair-Change([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $change = Read-Manifest $Path
+    switch ($change.Kind) {
+        'files' { Restore-Files $change.Backup }
+        'copies' { Undo-Everywhere $change.Backup }
+        default { throw "The note $Path can't be read. Look at the newest folder in the backups by hand." }
+    }
+    Remove-Item -LiteralPath $Path -Force
+    "An earlier job was cut off on $($change.Started). Its changes have been undone."
 }
 
 function Copy-Checked([string]$From, [string]$To) {
@@ -72,6 +99,7 @@ function Install-Files([string]$Stage, [string]$Target, [string]$Backup, [string
     if ($old) { Copy-Checked $recordPath (Join-Path $Backup $Record) }
     [pscustomobject]@{ Target = $Target; Record = $Record; Kept = $kept; Added = $added; Commit = $new.Commit } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Backup 'undo.json') -Encoding UTF8
     Stop-IfAsked 'after-backup'
+    Start-Change 'files' $Backup
 
     try {
         $done = 0
@@ -83,10 +111,12 @@ function Install-Files([string]$Stage, [string]$Target, [string]$Backup, [string
         foreach ($file in $new.Files) { if ((Get-Sha (Join-Path $Target $file.Path)) -ne $file.Sha) { throw "$($file.Path) is wrong after copying." } }
         Stop-IfAsked 'after-copy'
         Copy-Checked (Join-Path $Stage 'manifest.json') $recordPath
+        Complete-Change
     }
     catch {
         $problem = $_
         Restore-Files $Backup
+        Complete-Change
         throw "The release was taken back and the previous files are in place. $problem"
     }
 
@@ -105,8 +135,8 @@ function Restore-Files([string]$Backup) {
     if (Test-Path -LiteralPath $record) { Copy-Checked $record $target } elseif (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
 }
 
-# Puts one file in several places, or in none of them.
-function Set-Everywhere([string]$File, [string[]]$Targets, [string]$Backup) {
+# Puts one file in several places, or in none of them. With $Sources, every target gets its own file.
+function Set-Everywhere([string]$File, [string[]]$Targets, [string]$Backup, [string[]]$Sources) {
     New-Item -ItemType Directory -Force -Path $Backup | Out-Null
     $i = 0
     $undo = foreach ($target in $Targets) {
@@ -116,15 +146,18 @@ function Set-Everywhere([string]$File, [string[]]$Targets, [string]$Backup) {
         [pscustomobject]@{ Target = $target; Copy = "$i.db"; Had = $had }
     }
     ConvertTo-Json -InputObject @($undo) | Set-Content -LiteralPath (Join-Path $Backup 'undo-copies.json') -Encoding UTF8
+    Start-Change 'copies' $Backup
 
     try {
         $i = 0
-        foreach ($target in $Targets) { $i++; Stop-IfAsked "copy-$i"; Copy-Checked $File $target }
+        foreach ($target in $Targets) { $i++; Stop-IfAsked "copy-$i"; Copy-Checked $(if ($Sources) { $Sources[$i - 1] } else { $File }) $target }
         Stop-IfAsked 'after-copies'
+        Complete-Change
     }
     catch {
         $problem = $_
         Undo-Everywhere $Backup
+        Complete-Change
         throw "Every copy was put back. $problem"
     }
 }

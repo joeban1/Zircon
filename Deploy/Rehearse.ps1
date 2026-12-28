@@ -13,7 +13,7 @@ $failed = 0; $count = 0; $clock = Get-Date '2026-01-01'
 
 function Tree([string[]]$Folders) {
     # Everything that matters, as one text. The lock file and backups come and go.
-    ($Folders | ForEach-Object { if (Test-Path -LiteralPath $_) { Get-ChildItem -LiteralPath $_ -Recurse -File | Where-Object Name -NE 'host.lock' | ForEach-Object { "$($_.FullName) $(Get-Sha $_.FullName)" } } } | Sort-Object) -join "`n"
+    ($Folders | ForEach-Object { if (Test-Path -LiteralPath $_) { Get-ChildItem -LiteralPath $_ -Recurse -File | Where-Object Name -NotIn 'host.lock' | ForEach-Object { "$($_.FullName) $(Get-Sha $_.FullName)" } } } | Sort-Object) -join "`n"
 }
 
 function Call([string]$Action, [string]$Stamp, [string]$Hash, [string]$Expected, [string]$Fail) {
@@ -80,6 +80,15 @@ try {
         Refused "An update that breaks at '$step' is taken back" { Call 'install' $s $hash '' $step } 'on purpose'
     }
 
+    foreach ($step in 'half-copied', 'after-copy') {
+        $s = Next; $hash = Upload "$root\b" $s
+        $before = Tree $server, $old, $client
+        $code = Call 'install' $s $hash '' "kill-$step"
+        $broken = (Tree $server, $old, $client) -ne $before
+        $null = Call 'status'
+        Check "An update cut off at '$step' is noticed and undone" ($code -ne 0 -and $broken -and $output -match 'cut off' -and (Tree $server, $old, $client) -eq $before)
+    }
+
     $s = Next; $hash = Upload "$root\b" $s
     $lock = [IO.File]::Open("$server\host.lock", 'OpenOrCreate', 'ReadWrite', 'None')
     $code = Call 'install' $s $hash
@@ -109,11 +118,20 @@ try {
     Refused 'A database that harms players is refused' { Call 'publish' $s $h $current } 'harm the players'
     Check 'and it says who would be harmed' ($output -match 'UserItem|CharacterBeltLink|AutoPotionLink|UserQuest')
     foreach ($step in 'copy-1', 'copy-2', 'after-copies') { Offer $Good; Refused "Publishing that breaks at '$step' is taken back" { Call 'publish' $s $h $current $step } 'put back' }
+    foreach ($step in 'copy-2', 'after-copies') {
+        Offer $Good
+        $before = Tree $server, $old, $client
+        $code = Call 'publish' $s $h $current "kill-$step"
+        $broken = (Tree $server, $old, $client) -ne $before
+        $null = Call 'master'
+        Check "Publishing cut off at '$step' is noticed and undone" ($code -ne 0 -and $broken -and $output -match "HASH $current" -and (Tree $server, $old, $client) -eq $before)
+    }
+
     Offer $Good
     $code = Call 'publish' $s $h $current
     Check 'Publishing updates the server and its client' ($code -eq 0 -and (Get-Sha "$server\Database\System.db") -eq $h -and (Get-Sha "$client\Data\System.db") -eq $h)
 
-    Refused 'Going back to the old server that breaks changes nothing' { Call 'back-to-old' (Next) '' '' 'old-System.db' } 'Nothing was changed'
+    Refused 'Going back to the old server that breaks changes nothing' { Call 'back-to-old' (Next) '' '' 'copy-2' } 'put back'
     $players = Get-Sha "$server\Database\Users.db"
     $code = Call 'back-to-old' (Next)
     Check 'Going back to the old server brings the current data' ($code -eq 0 -and (Get-Sha "$old\Database\Users.db") -eq $players -and (Get-Sha "$old\Database\System.db") -eq $h -and -not (Test-Path "$server\Database\Users.db"))

@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][string]$Output)
 . (Join-Path $PSScriptRoot 'Common.ps1')
 
 Invoke-Script {
-    Connect-Server
+    'Asking the server. This takes about a minute.'
     $answer = Invoke-Server 'master'
     $path = ($answer | Where-Object { $_ -like 'PATH *' }).Substring(5)
     $hash = ($answer | Where-Object { $_ -like 'HASH *' }).Substring(5)

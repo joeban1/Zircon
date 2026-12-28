@@ -3,26 +3,40 @@ param(
     [Parameter(Mandatory)][string]$Action,
     [Parameter(Mandatory)][string]$Server,
     [Parameter(Mandatory)][string]$Work,
-    [string]$Old, [string]$Client, [string]$Stamp, [string]$Expected, [string]$Hash, [string]$Fail
+    [string]$Old, [string]$Client, [string]$Stamp, [string]$Expected, [string]$Hash, [string]$Fail, [switch]$StopFirst
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'Files.ps1')
 
-$protected = 'Database', 'Backup', 'Config', 'Translations', 'Server.ini', 'Logs.txt', 'Chat Logs.txt', 'Errors.txt', 'Errors', 'HostErrors.txt', 'host.lock', 'stop.request', 'Datas', 'installed.json'
-$clientProtected = 'Data', 'Map', 'Sound', 'Config', 'Errors', 'Translations', 'Zircon.ini', 'client-installed.json'
+$protected = 'Database', 'Backup', 'Config', 'Translations', 'Server.ini', 'Logs.txt', 'Chat Logs.txt', 'Errors.txt', 'Errors', 'HostErrors.txt', 'host.lock', 'stop.request', 'update.pending', 'Datas', 'installed.json'
+$clientProtected = 'Data', 'Map', 'Sound', 'Config', 'Errors', 'Translations', 'Zircon.ini', 'update.pending', 'client-installed.json'
 $stage = Join-Path (Join-Path $Work 'incoming') $Stamp
 $backups = Join-Path $Work 'backups'
 $master = Join-Path $Server 'Database\System.db'
 $players = Join-Path $Server 'Database\Users.db'
 $script:lock = $null
+$script:journal = Join-Path $Server 'update.pending'
+$clientJournal = if ($Client) { Join-Path $Client 'update.pending' }
 
 function Enter-Lock {
     # The same file ServerHost holds while it is open. Holding it keeps the server from starting until this is done.
+    if ($script:lock) { return }
     if (-not (Test-Path -LiteralPath $Server)) { New-Item -ItemType Directory -Force -Path $Server | Out-Null }
     try { $script:lock = [IO.File]::Open((Join-Path $Server 'host.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
     catch { throw 'ServerHost is still open on the server. Stop it and close its window first. Nothing was changed.' }
+}
+
+function Stop-ServerHost {
+    if (Test-Free (Join-Path $Server 'host.lock')) { 'ServerHost is already closed.'; return }
+    New-Item -ItemType File -Force -Path (Join-Path $Server 'stop.request') | Out-Null
+    $end = (Get-Date).AddSeconds(90)
+    while (-not (Test-Free (Join-Path $Server 'host.lock'))) {
+        if ((Get-Date) -gt $end) { throw 'ServerHost did not close within 90 seconds. Look at its window. Nothing was changed.' }
+        Start-Sleep -Milliseconds 500
+    }
+    'ServerHost has saved and closed.'
 }
 
 function Assert-OldClosed {
@@ -47,12 +61,15 @@ function Expand-Stage {
 }
 
 try {
+    foreach ($folder in (Join-Path $Work 'incoming'), $backups) { if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Force -Path $folder | Out-Null } }
+    # Uploads that never finished.
+    Get-ChildItem -LiteralPath (Join-Path $Work 'incoming') | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -Recurse -Force
+
+    # Whatever is asked, a job that was cut off is put right first.
+    foreach ($note in @($script:journal, $clientJournal)) { if ($note -and (Test-Path -LiteralPath $note)) { Enter-Lock; Repair-Change $note } }
+
     switch ($Action) {
-        'prepare' {
-            foreach ($folder in (Join-Path $Work 'incoming'), $backups) { if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Force -Path $folder | Out-Null } }
-            # Uploads that never finished.
-            Get-ChildItem -LiteralPath (Join-Path $Work 'incoming') | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -Recurse -Force
-        }
+        'prepare' { }
 
         'status' {
             $installed = Read-Manifest (Join-Path $Server 'installed.json')
@@ -63,20 +80,12 @@ try {
             "Free space:   $([Math]::Round((Get-PSDrive -Name $Work.Substring(0, 1)).Free / 1GB, 1)) GB"
         }
 
-        'stop' {
-            if (Test-Free (Join-Path $Server 'host.lock')) { 'ServerHost is already closed.'; break }
-            New-Item -ItemType File -Force -Path (Join-Path $Server 'stop.request') | Out-Null
-            $end = (Get-Date).AddSeconds(90)
-            while (-not (Test-Free (Join-Path $Server 'host.lock'))) {
-                if ((Get-Date) -gt $end) { throw 'ServerHost did not close within 90 seconds. Look at its window.' }
-                Start-Sleep -Milliseconds 500
-            }
-            'ServerHost has saved and closed.'
-        }
+        'stop' { Stop-ServerHost }
 
         'install' {
             Assert-Space 300
             Expand-Stage
+            if ($StopFirst) { Stop-ServerHost }
             Enter-Lock
             $backup = Join-Path $backups "$Stamp-app"
             Install-Files $stage $Server $backup $protected 'installed.json'
@@ -88,7 +97,9 @@ try {
             Enter-Lock
             $backup = Get-ChildItem -LiteralPath $backups -Directory | Where-Object { $_.Name -match '^\d{8}-\d{6}-app$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'installed.json')) } | Sort-Object Name -Descending | Select-Object -First 1
             if (-not $backup) { throw 'There is no earlier release to go back to.' }
+            Start-Change 'files' $backup.FullName
             Restore-Files $backup.FullName
+            Complete-Change
             Rename-Item -LiteralPath $backup.FullName -NewName ($backup.Name -replace 'app$', 'used')
             Remove-OldBackups $backups 'used' 1
             "Back to $((Read-Manifest (Join-Path $Server 'installed.json')).Commit). The database and settings were not touched."
@@ -129,19 +140,12 @@ try {
             Enter-Lock
             $backup = Join-Path $backups "$Stamp-old"
             New-Item -ItemType Directory -Force -Path $backup | Out-Null
-            foreach ($name in 'System.db', 'Users.db') { Copy-Checked (Join-Path $Old "Database\$name") (Join-Path $backup $name) }
-            try {
-                foreach ($name in 'System.db', 'Users.db') { Copy-Checked (Join-Path $Server "Database\$name") (Join-Path $Old "Database\$name"); Stop-IfAsked "old-$name" }
-            }
-            catch {
-                foreach ($name in 'System.db', 'Users.db') { Copy-Checked (Join-Path $backup $name) (Join-Path $Old "Database\$name") }
-                throw "Nothing was changed. $_"
-            }
+            Set-Everywhere '' @((Join-Path $Old 'Database\System.db'), (Join-Path $Old 'Database\Users.db')) $backup @($master, $players)
 
             # Without its player data the new server can't be started by mistake, and a later cutover can run again.
             $parked = Join-Path $Server "Database\before-$Stamp"
             New-Item -ItemType Directory -Force -Path $parked | Out-Null
-            foreach ($name in 'System.db', 'Users.db') { Move-Item -LiteralPath (Join-Path $Server "Database\$name") -Destination $parked }
+            foreach ($name in 'Users.db', 'System.db') { Move-Item -LiteralPath (Join-Path $Server "Database\$name") -Destination $parked }
             Remove-Item -LiteralPath (Join-Path $Old 'MOVED.txt') -Force -ErrorAction SilentlyContinue
             'The current data is back in the old folder. Start Server.exe there.'
         }
@@ -177,17 +181,15 @@ try {
             Assert-Space 300
             Expand-Stage
             if (-not (Test-Free (Join-Path $Client 'Zircon.exe'))) { throw 'The game client is open on the server. Close it first. Nothing was changed.' }
-            if (Test-Path -LiteralPath $Server) { Enter-Lock }
+            Enter-Lock
             Assert-OldClosed
+            $script:journal = $clientJournal
             Install-Files $stage $Client (Join-Path $backups "$Stamp-client") $clientProtected 'client-installed.json'
             Remove-Item -LiteralPath $stage -Recurse -Force
             Remove-OldBackups $backups 'client' 3
         }
 
-        'undo-client' {
-            Restore-Files (Join-Path $backups "$Stamp-client")
-            'The server has its previous client files back.'
-        }
+        'client-hash' { "HASH $(Get-Sha (Join-Path $Client 'Zircon.dll'))" }
 
         default { throw "Unknown action $Action." }
     }
