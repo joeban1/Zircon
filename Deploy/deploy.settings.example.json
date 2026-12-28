@@ -7,5 +7,7 @@
   "VmOldServer": "C:\\ZirconBuild\\Debug\\Server",
   "VmClient": "C:\\ZirconBuild\\Debug\\Client",
   "Client": "C:\\Games\\Zircon",
-  "MirBot": ""
+  "MirBot": "",
+  "Editor": "C:\\ZirconTools\\DataEditor",
+  "EditorWork": "C:\\ZirconTools\\Database"
 }

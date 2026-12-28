@@ -1,0 +1,14 @@
+<Solution>
+  <Project Path="Client/Client.csproj" />
+  <Project Path="DatabaseTool/DatabaseTool.csproj" />
+  <Project Path="DatabaseTools/DatabaseTools.csproj" />
+  <Project Path="DataEditor/DataEditor.csproj" />
+  <Project Path="LibraryCore/LibraryCore.csproj" />
+  <Project Path="LibraryEditor/LibraryEditor.csproj" />
+  <Project Path="RenderingCore/RenderingCore.csproj" />
+  <Project Path="ServerCore/ServerCore.csproj" />
+  <Project Path="ServerHost/ServerHost.csproj" />
+  <Project Path="ServerLibrary/ServerLibrary.csproj" />
+  <Project Path="Tools/DataEditorChecks/DataEditorChecks.csproj" />
+  <Project Path="Tools/ServerHostChecks/ServerHostChecks.csproj" />
+</Solution>

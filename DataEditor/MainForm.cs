@@ -199,6 +199,32 @@ internal sealed class MainForm : Form, IEditorWindow
     }
 
 #if DEBUG
+    /// <summary>Shows every table, every list under it and a few rows of each, which finds anything that can't be drawn.</summary>
+    public void OpenEverything(string file)
+    {
+        List<string> lines = [];
+
+        try
+        {
+            foreach (Type type in _editor.Session.GetRecordTypes(true))
+            {
+                TableView view = OpenTable(type);
+                int lists = view.ShowEverything();
+                lines.Add($"{type.Name}: {lists} lists");
+                CloseTab();
+            }
+
+            lines.Add($"unsaved changes: {_editor.UnsavedCount}");
+        }
+        catch (Exception ex)
+        {
+            lines.Add(ex.ToString());
+        }
+
+        File.WriteAllLines(file, lines);
+        Environment.Exit(0);
+    }
+
     /// <summary>Lets a script check the map drawing: DataEditor [folder] --picture [region number] [file]</summary>
     public void TakePicture(int region, string file)
     {

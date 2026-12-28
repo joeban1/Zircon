@@ -77,6 +77,9 @@ internal static class Program
         MainForm window = new(settings);
 
 #if DEBUG
+        int all = Array.IndexOf(args, "--open-all");
+        if (all > 0) window.Shown += (_, _) => window.BeginInvoke(() => window.OpenEverything(args[all + 1]));
+
         int picture = Array.IndexOf(args, "--picture");
         if (picture > 0) window.Shown += (_, _) => window.BeginInvoke(() => window.TakePicture(int.Parse(args[picture + 1]), args[picture + 2]));
 #endif

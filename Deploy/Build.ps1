@@ -48,7 +48,7 @@ Invoke-Script {
             if ($runs | Where-Object { $_.Process.ExitCode -ne 0 }) { throw 'A check failed.' }
         }
 
-        foreach ($name in 'server', 'client') { New-Manifest (Join-Path $artifacts $name) $commit }
+        foreach ($name in 'server', 'client', 'editor') { New-Manifest (Join-Path $artifacts $name) $commit }
         "Built $commit."
     }
     finally { Pop-Location }

@@ -163,6 +163,35 @@ internal sealed class TableView : UserControl
         ShowChildren();
     }
 
+#if DEBUG
+    public int ShowEverything(int depth = 0)
+    {
+        int lists = 0;
+
+        foreach (int row in new[] { 0, _rows.Rows.Count / 2, _rows.Rows.Count - 1 }.Distinct().Where(x => x >= 0 && x < _rows.Rows.Count))
+        {
+            Select(_rows.Rows[row]);
+
+            for (int c = 0; c < _grid.ColumnCount; c++)
+            {
+                _grid.FirstDisplayedScrollingColumnIndex = Math.Max(1, c) < _grid.ColumnCount ? Math.Max(1, c) : c;
+                _ = _grid[c, _grid.CurrentCell.RowIndex].FormattedValue;
+            }
+
+            _grid.Refresh();
+            if (_children == null || depth > 3) continue;
+
+            foreach (TabPage page in _children.TabPages)
+            {
+                _children.SelectedTab = page;
+                lists += 1 + ((TableView)page.Controls[0]).ShowEverything(depth + 1);
+            }
+        }
+
+        return lists;
+    }
+#endif
+
     private IEnumerable<TableView> ChildViews() => _children?.TabPages.Cast<TabPage>().Select(x => (TableView)x.Controls[0]) ?? [];
 
     private void ShowChildren()
