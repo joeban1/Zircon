@@ -175,7 +175,9 @@ namespace Library
             if (!Directory.Exists(Path.GetDirectoryName(path)))
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
 
-            File.WriteAllLines(path, lines, Encoding.Unicode);
+            //Next to it first, so a full disk or a crash can't leave half a file.
+            File.WriteAllLines(path + ".new", lines, Encoding.Unicode);
+            File.Move(path + ".new", path, true);
         }
 
         private static string EscapeSpecialCharacters(string value)

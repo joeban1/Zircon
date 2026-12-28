@@ -19,6 +19,7 @@ internal sealed class MainForm : Form
 
     private readonly bool _startNow;
     private bool _closeWhenStopped, _restartWhenStopped, _hasRun;
+    private string _stopRequest;
     private EnvirPhase _lastPhase = EnvirPhase.Stopped;
 
     public MainForm(bool startNow)
@@ -181,18 +182,32 @@ internal sealed class MainForm : Form
         EnvirPhase last = _lastPhase;
         _lastPhase = phase;
 
+        //Some settings can only be changed while the server is stopped.
+        if (last != phase) _config.Refresh();
+
         if (!idle || last == phase) return;
 
         //It has only just stopped.
         if (phase == EnvirPhase.Faulted)
         {
-            _restartWhenStopped = _closeWhenStopped = false;
+            _restartWhenStopped = false;
+
+            //A script is waiting for an answer, and a message box would keep it waiting.
+            if (_stopRequest != null)
+            {
+                AnswerStopRequest();
+                return;
+            }
+
+            _closeWhenStopped = false;
             string saved = SEnvir.FinalSaveConfirmed ? "All player progress was saved." : SEnvir.LastSaved == default ? "Nothing was saved in this run." : $"Player progress was last saved at {SEnvir.LastSaved:T}.";
             BeginInvoke(() => MessageBox.Show(this, $"The server stopped because of a problem.\n\n{SEnvir.Fault}\n\n{saved}", Text, MessageBoxButtons.OK, MessageBoxIcon.Error));
             return;
         }
 
-        if (_restartWhenStopped)
+        if (_stopRequest != null)
+            AnswerStopRequest();
+        else if (_restartWhenStopped)
         {
             Program.Relaunch();
             BeginInvoke(Close);
@@ -203,8 +218,11 @@ internal sealed class MainForm : Form
 
     private void StopFromFile()
     {
+        string request;
+
         try
         {
+            request = File.ReadAllText(Program.StopFile).Trim();
             File.Delete(Program.StopFile);
         }
         catch (IOException)
@@ -213,10 +231,20 @@ internal sealed class MainForm : Form
         }
 
         SEnvir.Log("A script asked the server to stop and close.");
+        _stopRequest = request;
         _closeWhenStopped = true;
+        _restartWhenStopped = false;
 
         if (SEnvir.Phase is EnvirPhase.Starting or EnvirPhase.Running) SEnvir.RequestStop();
-        else if (SEnvir.Phase is EnvirPhase.Stopped or EnvirPhase.Faulted) BeginInvoke(Close);
+        else if (SEnvir.Phase is EnvirPhase.Stopped or EnvirPhase.Faulted) AnswerStopRequest();
+    }
+
+    /// <summary>Tells the script how the stop went. A closed program alone could just as well have crashed.</summary>
+    private void AnswerStopRequest()
+    {
+        bool clean = !_hasRun || SEnvir.Phase == EnvirPhase.Stopped && SEnvir.FinalSaveConfirmed;
+        File.WriteAllText(Program.ReceiptFile, $"{_stopRequest}{Environment.NewLine}{(clean ? "clean" : "problem: " + SEnvir.Fault)}{Environment.NewLine}");
+        BeginInvoke(Close);
     }
 
     private void ShowNumbers()
@@ -268,35 +296,63 @@ internal sealed class MainForm : Form
     {
         ConfigObject config = (ConfigObject)_config.SelectedObject;
 
-        void Apply()
+        if (config.Blocked() is { Count: > 0 } blocked)
         {
-            List<string> changed = config.Apply();
-            if (changed.Any(x => x.EndsWith("Rate"))) SEnvir.ServerBuffChanged = true;
-            if (changed.Contains(nameof(Config.VersionPath))) Config.LoadVersion();
-
-            HostConfig.Save();
-            SEnvir.Log(changed.Count == 0 ? "Settings saved, nothing changed." : $"Settings changed: {string.Join(", ", changed)}.");
-        }
-
-        //While people are playing, settings change between two steps of the game and never halfway through one.
-        void Done()
-        {
-            ReloadConfig();
-            _configStatus.Text = "Saved. Network, map and database settings count from the next start.";
-        }
-
-        if (SEnvir.TryRunOnGameThread(() =>
-            {
-                Apply();
-                BeginInvoke(Done);
-            }))
-        {
-            _configStatus.Text = "Saving...";
+            MessageBox.Show(this, $"Stop the server before changing: {string.Join(", ", blocked)}.\n\nNothing was saved.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
-        Apply();
-        Done();
+        if (HostConfig.ChangedOutside)
+        {
+            MessageBox.Show(this, "Server.ini was changed by something else. Close this window and open it again to use the new settings.\n\nNothing was saved.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        switch (SEnvir.Phase)
+        {
+            case EnvirPhase.Stopped or EnvirPhase.Faulted:
+                Done(Apply(config));
+                break;
+
+            //While people are playing, settings change between two steps of the game and never halfway through one.
+            case EnvirPhase.Running when SEnvir.TryRunOnGameThread(() =>
+            {
+                string problem = Apply(config);
+                BeginInvoke(() => Done(problem));
+            }):
+                _configStatus.Text = "Saving...";
+                break;
+
+            default:
+                _configStatus.Text = "The server is busy. Try again in a moment. Nothing was saved.";
+                break;
+        }
+    }
+
+    private static string Apply(ConfigObject config)
+    {
+        List<string> changed = config.Apply();
+        if (changed.Any(x => x.EndsWith("Rate"))) SEnvir.ServerBuffChanged = true;
+        if (changed.Contains(nameof(Config.VersionPath))) Config.LoadVersion();
+
+        try
+        {
+            HostConfig.Save();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"The settings are in use until the server closes, but could not be written to Server.ini. {ex.Message}";
+        }
+
+        SEnvir.Log(changed.Count == 0 ? "Settings saved, nothing changed." : $"Settings changed: {string.Join(", ", changed)}.");
+        return null;
+    }
+
+    private void Done(string problem)
+    {
+        ReloadConfig();
+        _configStatus.Text = problem == null ? "Saved." : "Not saved.";
+        if (problem != null) MessageBox.Show(this, problem, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private void RefreshVersion()

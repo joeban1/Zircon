@@ -34,5 +34,5 @@ Invoke-Script {
     }
 
     foreach ($target in $targets) { if ((Get-Sha $target) -ne $hash) { throw "$target is not the published file. Copy it again before playing." } }
-    'All four copies match. Start ServerHost on the server, then restart MirBot so the bots read the new database.'
+    "All $($targets.Count + 2) copies match$(if (-not $settings.MirBot) { ' (no MirBot folder is set, so its copy was skipped)' }). Start ServerHost on the server, then restart MirBot so the bots read the new database."
 }

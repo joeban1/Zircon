@@ -387,11 +387,13 @@ internal sealed class TableView : UserControl
 
             if (result.Changes.Count == 0)
             {
+                result.Discard();
                 MessageBox.Show(this, "Everything in this file is already in the database.", "Import", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             if (ChangesForm.Ask(this, "Import these changes?", "Import", result.Changes)) _editor.Accept(result);
+            else result.Discard();
         }
         catch (Exception ex) when (ex is EditProblem or IOException)
         {
@@ -446,6 +448,7 @@ internal sealed class TableView : UserControl
 
         protected override FieldModel FieldAt(int row, int column) => RecordAt(row) == null || column < 0 ? null : _fields[column];
         protected override object ValueAt(int row, int column) => RecordAt(row) is { } record ? _fields[column].Get(record) : null;
+        protected override object RowKey(int row) => RecordAt(row);
         protected override object Read(int row, string field) => RecordAt(row) is { } record ? _rows.Model.Type.GetProperty(field)?.GetValue(record) : null;
 
         protected override string Store(int row, int column, object value)

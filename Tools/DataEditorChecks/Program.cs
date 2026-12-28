@@ -41,7 +41,12 @@ try
         ("JSON exports import again without changes, or are refused", Json),
         ("The publish check passes an honest edit", CheckPasses),
         ("The publish check catches lost and moved records", CheckCatches),
-        ("The publish check protects every kind of player link", CheckPlayers)
+        ("The publish check protects every kind of player link", CheckPlayers),
+        ("Changes made while a save is being written are kept", ChangesDuringSave),
+        ("An import that is no longer what was shown is refused", StaleImport),
+        ("An import doesn't guess which record a name means", UnclearImport),
+        ("New records start with the values that were shown", ShownDefaults),
+        ("The file reader notices records the server would drop", HiddenRecords)
     ];
 
     //Each check has its own copy of the database, so they can run side by side.
@@ -298,6 +303,7 @@ void Undo()
     Same(delay, spawn.Delay, "Delay");
     Same(count, old.Respawns.Count, "Respawns");
     True(!editor.CanUndo, "There is still something to undo");
+    True(!editor.HasChanges && editor.UnsavedCount == 0, "Undoing everything still counts as a change");
     Same(0, SaveAndCompare(editor).Count, "Changes after undo");
 }
 
@@ -604,6 +610,125 @@ void CheckCatches()
     currency.Session.GetCollection<CurrencyInfo>().Binding.First(x => x.Type == CurrencyType.Gold).Type = CurrencyType.Other;
     currency.Session.Save(true);
     True(PublishCheck.Run(RawDatabase.Load(currency.BasePath), RawDatabase.Load(currency.WorkingPath), null).Errors.Any(x => x.Contains("Gold")), "A server without Gold got through");
+
+    EditorSession swapped = Fresh();
+    CurrencyInfo game = swapped.Session.GetCollection<CurrencyInfo>().Binding.First(x => x.Type == CurrencyType.GameGold), hunt = swapped.Session.GetCollection<CurrencyInfo>().Binding.First(x => x.Type == CurrencyType.HuntGold);
+    (game.Type, hunt.Type) = (hunt.Type, game.Type);
+    swapped.Session.Save(true);
+    True(PublishCheck.Run(RawDatabase.Load(swapped.BasePath), RawDatabase.Load(swapped.WorkingPath), null).Errors.Count(x => x.Contains("balances")) == 2, "Swapped currencies got through");
+}
+
+void ChangesDuringSave()
+{
+    //The server writes its file on another thread while the game goes on.
+    EditorSession editor = Fresh();
+    Session session = editor.Session;
+    StoreInfo gone = session.GetCollection<StoreInfo>().Binding[0], kept = session.GetCollection<StoreInfo>().Binding[1];
+    kept.Price += 5;
+    session.Save(false);
+
+    gone.Delete();
+    StoreInfo added = session.GetCollection<StoreInfo>().CreateNewObject();
+    session.Commit();
+    OnlyChanged(editor.ChangesSincePull(), $"Changed StoreInfo#{kept.Index}");
+
+    True(session.HasUnsavedChanges(), "What happened during the save was forgotten");
+    session.Save(false);
+    session.Commit();
+    OnlyChanged(editor.ChangesSincePull(), $"Changed StoreInfo#{kept.Index}", $"Removed StoreInfo#{gone.Index}", $"Added StoreInfo#{added.Index}");
+}
+
+void StaleImport()
+{
+    EditorSession editor = Fresh();
+    ItemInfo item = editor.Session.GetCollection<ItemInfo>().Binding.First(x => editor.Session.GetCollection<ItemInfo>().Binding.Count(y => y.ItemName == x.ItemName) == 1);
+    string json = Path.Combine(root, "stale.json");
+    JsonTransfer.Export(editor.Session, typeof(ItemInfo), [item], json);
+    File.WriteAllText(json, File.ReadAllText(json).Replace($"\"Price\": {item.Price}", $"\"Price\": {item.Price + 1}"));
+
+    ImportResult result = JsonTransfer.Try(editor, typeof(ItemInfo), json);
+    True(result.Allowed, string.Join(" ", result.Problems));
+    Set(editor, item, "Weight", item.Weight + 1);
+    editor.Save();
+    Refuses(() => editor.Accept(result), "An import based on an older version");
+    Same(1, editor.ChangesSincePull().Count, "Changes after the refusal");
+}
+
+void UnclearImport()
+{
+    EditorSession editor = Fresh();
+    IGrouping<string, MonsterInfo> twins = editor.Session.GetCollection<MonsterInfo>().Binding.GroupBy(x => x.MonsterName).FirstOrDefault(x => x.Count() > 1);
+    if (twins == null) return;
+
+    string json = Path.Combine(root, "unclear.json");
+    JsonTransfer.Export(editor.Session, typeof(CastleInfo), editor.Session.GetRecords(typeof(CastleInfo)).Take(1).ToList(), json);
+
+    CastleInfo castle = editor.Session.GetCollection<CastleInfo>().Binding[0];
+    string text = File.ReadAllText(json), before = castle.Monster == null ? "\"Monster\": null" : $"\"Monster\": \"{castle.Monster.MonsterName}\"";
+    True(text.Contains(before), "The export looks different from what this check expects");
+    File.WriteAllText(json, text.Replace(before, $"\"Monster\": \"{twins.Key}\""));
+
+    ImportResult result = JsonTransfer.Try(editor, typeof(CastleInfo), json);
+    True(!result.Allowed && result.Problems.Any(x => x.Contains(twins.Key)), "A monster was picked by guessing: " + string.Join(" ", result.Problems));
+    True(!Directory.EnumerateDirectories(editor.Folder, "import-*").Any(), "A refused import left its files behind");
+}
+
+void ShownDefaults()
+{
+    EditorSession editor = Fresh();
+    int checkedFields = 0;
+
+    foreach (Type type in editor.Session.GetRecordTypes(true).Where(Profile.IsEditable))
+    {
+        TypeModel model = TypeModel.Of(type);
+        IReadOnlyDictionary<string, object> shown = Defaults.For(model);
+        DBObject record;
+
+        try
+        {
+            record = editor.Add(model, new Dictionary<string, object>());
+        }
+        catch (EditProblem)
+        {
+            continue; //Some need a value first, such as a dungeon map.
+        }
+
+        foreach ((string name, object value) in shown)
+        {
+            True(Equals(value, model.Field(name).Get(record)), $"{type.Name}.{name} was shown as {value} but became {model.Field(name).Get(record)}");
+            checkedFields++;
+        }
+    }
+
+    ItemInfo item = editor.Session.GetCollection<ItemInfo>().Binding[^1];
+    True(item.StackSize == 1 && item.SellRate == 0.5m && item.CanTrade, "A new item doesn't get the game's own starting values");
+    True(checkedFields > 200, $"Only {checkedFields} fields were compared");
+    Refuses(() => editor.Add(TypeModel.Of(typeof(CurrencyInfo)), new Dictionary<string, object> { ["Name"] = "Second Gold" }), "A second Gold currency by leaving the type alone");
+}
+
+void HiddenRecords()
+{
+    byte[] data = File.ReadAllBytes(source);
+    string copy = Path.Combine(root, "hidden.db");
+
+    //One record less than there is. The normal loader accepts that without a word.
+    RawTable table = RawDatabase.Load(source).Table(nameof(StoreInfo));
+    byte[] header = [.. BitConverter.GetBytes(table.Counter), .. BitConverter.GetBytes(table.Records.Count)];
+    int at = data.AsSpan().IndexOf(header);
+    True(at > 0, "The table wasn't found");
+    BitConverter.GetBytes(table.Records.Count - 1).CopyTo(data, at + 4);
+    File.WriteAllBytes(copy, data);
+
+    try
+    {
+        RawDatabase.Load(copy);
+    }
+    catch (InvalidDataException)
+    {
+        return;
+    }
+
+    throw new CheckFailed("A record went missing unnoticed");
 }
 
 void CheckPlayers()
@@ -615,19 +740,26 @@ void CheckPlayers()
     CheckReport untouched = PublishCheck.Run(before, before, users);
     True(untouched.Passed, "An unchanged database failed: " + string.Join("; ", untouched.Errors.Take(3)));
 
-    //Remove each target straight from the table, behind the editor's back.
-    foreach ((string link, Type target, int index) in players.Links)
+    //Written down by hand, so a link that disappears from the catalog is noticed here.
+    foreach (string known in new[] { "UserItem.Info", "UserQuest.QuestInfo", "UserQuestTask.Task", "UserMagic.Info", "UserCurrency.Info", "UserCompanion.Info", "UserDiscipline.Info", "CharacterInfo.BindPoint", "CharacterInfo.CurrentMap", "UserMilestone.Info", "UserConquest.Castle", "GuildInfo.Castle", "UserDrop.Item", "CharacterBeltLink.LinkInfoIndex", "AutoPotionLink.LinkInfoIndex", "BuffInfo.ItemIndex", "AuctionHistoryInfo.Info", "UserItemStat.Amount", "CharacterInfo.Fame" })
+        True(players.Links.Any(x => x.Link == known) || players.Skipped.Contains(known), $"{known} is not covered");
+
+    Console.WriteLine($"      note: {players.Links.Count} kinds of player link tried{(players.Skipped.Count == 0 ? "" : ", no game data to try " + string.Join(", ", players.Skipped))}.");
+
+    //Remove the targets straight from their table, behind the editor's back. One copy per kind of target is enough.
+    foreach (IGrouping<Type, (string Link, Type Target, int Index)> kind in players.Links.GroupBy(x => x.Target))
     {
+        Type target = kind.Key;
         EditorSession broken = Fresh();
-        DBObject record = broken.Session.FindRecord(target, index);
         object collection = broken.Session.GetCollection(target);
         IList binding = (IList)collection.GetType().GetField("Binding").GetValue(collection);
-        binding.Remove(record);
+        foreach (int index in kind.Select(x => x.Index).Distinct()) binding.Remove(broken.Session.FindRecord(target, index));
         broken.Session.BumpSystemVersion();
         broken.Session.Save(true);
 
         CheckReport report = PublishCheck.Run(before, RawDatabase.Load(broken.WorkingPath), users);
-        True(report.Errors.Any(x => x.Contains(link) && x.Contains("no longer exists")), $"{link} lost its {target.Name} unnoticed");
+        foreach ((string link, _, _) in kind)
+            True(report.Errors.Any(x => x.Contains(link) && x.Contains("no longer exists")), $"{link} lost its {target.Name} unnoticed");
     }
 }
 
@@ -638,6 +770,7 @@ sealed class PlayerFile : IDisposable
 {
     public string Path { get; private init; }
     public List<(string Link, Type Target, int Index)> Links { get; } = [];
+    public List<string> Skipped { get; } = [];
 
     private static readonly object Shared = new();
 
@@ -659,6 +792,7 @@ sealed class PlayerFile : IDisposable
         SEnvir.BuffInfoList = session.GetCollection<BuffInfo>();
         SEnvir.CurrencyInfoList = session.GetCollection<CurrencyInfo>();
         SEnvir.UserCurrencyList = session.GetCollection<UserCurrency>();
+        SEnvir.Random = new Random();
 
         PlayerFile file = new() { Path = System.IO.Path.Combine(folder, "Users.db") };
 
@@ -726,6 +860,27 @@ sealed class PlayerFile : IDisposable
         {
             character.BindPoint = zone;
             Note("CharacterInfo.BindPoint", zone);
+        }
+
+        //And one record for every other link the player tables have, straight from the list the check itself uses.
+        foreach (LinkField link in ReferenceCatalog.LinksToGameData.Where(x => !ReferenceCatalog.IsPlainNumber(x) && ReferenceCatalog.IsPlayerData(ReferenceCatalog.Types[x.Owner])))
+        {
+            if (file.Links.Any(x => x.Link == link.Name)) continue;
+
+            Type owner = ReferenceCatalog.Types[link.Owner], targetType = ReferenceCatalog.Types[link.Target];
+            List<DBObject> targets = session.GetRecords(targetType);
+
+            if (targets.Count == 0)
+            {
+                file.Skipped.Add(link.Name);
+                continue;
+            }
+
+            DBObject record = owner == typeof(AccountInfo) ? account : owner == typeof(CharacterInfo) ? character : session.CreateRecord(owner);
+            foreach (System.Reflection.PropertyInfo bytes in owner.GetProperties().Where(x => x.PropertyType == typeof(byte[]) && x.CanWrite && x.GetValue(record) == null)) bytes.SetValue(record, Array.Empty<byte>());
+
+            owner.GetProperty(link.Column).SetValue(record, targets[targets.Count / 2]);
+            Note(link.Name, targets[targets.Count / 2]);
         }
 
         session.Save(true);

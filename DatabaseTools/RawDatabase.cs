@@ -116,6 +116,9 @@ public sealed class RawDatabase
             database.Add(ReadTable(name, values, data));
         }
 
+        if (reader.Read(new byte[1], 0, 1) != 0)
+            throw new InvalidDataException($"{Path.GetFileName(path)} has more data than it says.");
+
         return database;
     }
 
@@ -161,6 +164,9 @@ public sealed class RawDatabase
             int index = indexColumn < 0 ? 0 : (int)fields[indexColumn];
             table.Records.Add(new RawRecord(index, fields, Convert.ToHexString(MD5.HashData(raw))));
         }
+
+        if (reader.BaseStream.Position != data.Length)
+            throw new InvalidDataException($"{name} holds more records than it says. The server would drop them.");
 
         return table;
     }

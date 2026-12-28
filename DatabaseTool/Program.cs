@@ -53,7 +53,7 @@ static int Check(string[] args)
     RawDatabase current = RawDatabase.Load(args[0]), candidate = RawDatabase.Load(args[1]);
     CheckReport report = PublishCheck.Run(current, candidate, players == null ? null : RawDatabase.Load(players), config == null ? [] : ConfigLinks(config));
 
-    if (players != null) TryLoading(args[1], players, report);
+    if (players != null) TryLoading(args[1], players, config, report);
 
     foreach (string line in report.Lines()) Console.WriteLine(line);
     return report.Passed ? 0 : 1;
@@ -74,7 +74,7 @@ static IEnumerable<(string, string, int)> ConfigLinks(string path)
 }
 
 //The last word is the server's own loader, on copies in a temporary folder.
-static void TryLoading(string system, string users, CheckReport report)
+static void TryLoading(string system, string users, string config, CheckReport report)
 {
     string folder = Directory.CreateTempSubdirectory("zircon-check-").FullName;
 
@@ -87,10 +87,36 @@ static void TryLoading(string system, string users, CheckReport report)
         session.Initialize(ReferenceCatalog.Assemblies);
 
         report.Notes.Add($"The server's own loader opened both files (version {session.SystemDatabaseVersion}).");
+
+        if (config == null)
+        {
+            report.Warnings.Add("Starting the server with it was not tried, because there are no settings to start with.");
+            return;
+        }
+
+        //Now everything a real start does, short of opening the network. This finds things no rule here knows about.
+        string home = Path.GetDirectoryName(Path.GetFullPath(config));
+        Environment.CurrentDirectory = home;
+
+        foreach (string line in File.ReadAllLines(config))
+            if (line.StartsWith("MapPath=")) Server.Envir.Config.MapPath = line[8..];
+
+        if (!Directory.Exists(Server.Envir.Config.MapPath))
+        {
+            report.Errors.Add($"The maps in {Server.Envir.Config.MapPath} can't be found, so starting the server can't be tried.");
+            return;
+        }
+
+        Server.Envir.SEnvir.TryStart(folder);
+
+        List<string> missing = [.. Server.Envir.SEnvir.Logs.Where(x => x.Contains("Bad ", StringComparison.Ordinal) || x.Contains("not found", StringComparison.OrdinalIgnoreCase)).Take(5)];
+        foreach (string line in missing) report.Warnings.Add("While starting: " + line);
+        report.Notes.Add("A trial start of the server worked.");
     }
     catch (Exception ex)
     {
-        report.Errors.Add($"The server can't load these files together: {ex.GetBaseException().Message}");
+        report.Errors.Add($"The server can't start with these files: {ex.GetBaseException().Message}");
+        Console.Error.WriteLine(ex);
     }
     finally
     {

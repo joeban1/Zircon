@@ -58,7 +58,7 @@ internal sealed class PickerForm : Form
     {
         using PickerForm form = new(choices, current, typed, conditionText, hide);
 
-        int width = Math.Clamp(choices.Take(3000).Select(x => x.Text.Length).DefaultIfEmpty(10).Max() * 7 + 50, Math.Max(220, cell.Width), 640);
+        int width = Math.Clamp(choices.Take(3000).Select(x => x.Text.Length).DefaultIfEmpty(10).Max() * 7 + 50, Math.Clamp(cell.Width, 220, 640), 640);
         form.Size = new Size(width, Math.Min(380, 40 + (hide != null ? 26 : 0) + Math.Max(4, choices.Count) * 20));
         form._list.Columns[0].Width = width - 24;
 

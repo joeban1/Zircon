@@ -15,7 +15,7 @@ internal sealed class RecordForm : Form
 
     public RecordForm(EditorSession editor, TypeModel model, DBObject copyOf, ChildModel childOf, DBObject parent)
     {
-        _values = [];
+        _values = new Dictionary<string, object>(Defaults.For(model));
 
         if (copyOf != null)
             foreach (FieldModel field in model.Fields.Where(x => x.Editable)) _values[field.Name] = field.Get(copyOf);
@@ -89,6 +89,7 @@ internal sealed class RecordForm : Form
         }
 
         protected override FieldModel FieldAt(int row, int column) => column == 1 ? _fields[row] : null;
+        protected override object RowKey(int row) => _fields[row];
         protected override object Read(int row, string field) => _values.GetValueOrDefault(field);
 
         protected override object ValueAt(int row, int column)

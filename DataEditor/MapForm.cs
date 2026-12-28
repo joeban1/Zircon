@@ -118,6 +118,12 @@ internal sealed class MapForm : Form
             return false;
         }
 
+        if (!IsWholeMap(path))
+        {
+            MessageBox.Show(this, $"This map file is damaged or not a map:\n{path}", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
         _region = null;
         _map.Load(region.Map.FileName);
         _region = region;
@@ -129,6 +135,18 @@ internal sealed class MapForm : Form
         UpdateScrollBars();
         Centre();
         return true;
+    }
+
+    /// <summary>The loader keeps the previous map if it can't read a file, and then cells would go to the wrong places.</summary>
+    private static bool IsWholeMap(string path)
+    {
+        using BinaryReader reader = new(File.OpenRead(path));
+        if (reader.BaseStream.Length < 28) return false;
+
+        reader.BaseStream.Seek(22, SeekOrigin.Begin);
+        int width = reader.ReadInt16(), height = reader.ReadInt16();
+
+        return width > 0 && height > 0 && reader.BaseStream.Length >= 28 + width / 2 * (height / 2) * 3L + width * height * 14L;
     }
 
     private void Centre()

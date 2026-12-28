@@ -32,12 +32,13 @@ public sealed class EditorSession
     /// <summary>What opening the file changed by itself, for example an upgrade from an older version.</summary>
     public IReadOnlyList<RecordChange> OpenChanges { get; private set; } = [];
 
-    public int UnsavedCount => _changed.Count;
-    public bool HasChanges => _changed.Count > 0 || Session.HasUnsavedChanges();
+    public int UnsavedCount => _changed.Union(_undo.SelectMany(x => x.Select(e => (e.Record.GetType(), e.Record.Index)))).Count();
+    public bool HasChanges => _changed.Count > 0 || _undo.Count > 0;
     public bool CanUndo => _undo.Count > 0;
 
     public event Action Changed;
 
+    /// <summary>Changes that can't be undone any more. The others are counted from the undo list.</summary>
     private readonly HashSet<(Type, int)> _changed = [];
     private readonly Stack<List<(DBObject Record, FieldModel Field, object Old)>> _undo = new();
     private string _workingHash;
@@ -121,12 +122,7 @@ public sealed class EditorSession
     /// </summary>
     public void Save()
     {
-        if (!Session.HasUnsavedChanges())
-        {
-            _changed.Clear();
-            Changed?.Invoke();
-            return;
-        }
+        if (!HasChanges) return;
 
         if (RawDatabase.HashFile(WorkingPath) != _workingHash)
             throw new EditProblem("The working copy was changed by something else since it was opened. Nothing was saved.");
@@ -248,9 +244,27 @@ public sealed class EditorSession
         if (HasChanges) throw new EditProblem("Save or undo your changes first.");
         if (!import.Allowed) throw new EditProblem(string.Join(Environment.NewLine, import.Problems));
 
-        KeepVersion("import");
+        //What gets installed has to be exactly what was shown.
+        if (RawDatabase.HashFile(WorkingPath) != import.BasedOn || _workingHash != import.BasedOn || RawDatabase.HashFile(import.ResultPath) != import.ResultHash)
+            throw new EditProblem("The database changed after the import was prepared. Import the file again.");
+
+        string previous = KeepVersion("import");
         CopyOver(import.ResultPath, WorkingPath);
-        Reload();
+
+        try
+        {
+            Reload();
+        }
+        catch
+        {
+            File.Copy(previous, WorkingPath, true);
+            Load();
+            throw;
+        }
+        finally
+        {
+            import.Discard();
+        }
     }
 
     public List<RecordChange> ChangesSincePull() => DatabaseDiff.Compare(RawDatabase.Load(BasePath), RawDatabase.Load(WorkingPath));
@@ -304,8 +318,15 @@ public sealed class EditorSession
         if (undo.Count == 0) return;
 
         _undo.Push(undo);
-        foreach ((DBObject record, _, _) in undo) _changed.Add((record.GetType(), record.Index));
         Changed?.Invoke();
+    }
+
+    private void ForgetUndo()
+    {
+        foreach (List<(DBObject Record, FieldModel Field, object Old)> edits in _undo)
+            foreach ((DBObject record, _, _) in edits) _changed.Add((record.GetType(), record.Index));
+
+        _undo.Clear();
     }
 
     public void Undo()
@@ -339,7 +360,8 @@ public sealed class EditorSession
 
         foreach (IReadOnlyDictionary<string, object> row in rows)
         {
-            Dictionary<string, object> values = new(row);
+            Dictionary<string, object> values = new(Defaults.For(model));
+            foreach ((string name, object value) in row) values[name] = value;
             if (childOf != null) values[childOf.ParentLink.Name] = parent;
 
             CheckFields(model, null, values);
@@ -363,7 +385,7 @@ public sealed class EditorSession
         }
 
         //Undoing an edit from before this point could bring back a link the new record relies on.
-        _undo.Clear();
+        ForgetUndo();
         Changed?.Invoke();
         return added;
     }
@@ -427,7 +449,7 @@ public sealed class EditorSession
         }
 
         foreach (DBObject record in plan.Records) _changed.Add((record.GetType(), record.Index));
-        _undo.Clear();
+        ForgetUndo();
         Changed?.Invoke();
     }
 
@@ -439,7 +461,7 @@ public sealed class EditorSession
             _changed.Add((typeof(Repair), _changed.Count + 1));
         }
 
-        _undo.Clear();
+        ForgetUndo();
         Changed?.Invoke();
     }
 
@@ -451,7 +473,7 @@ public sealed class EditorSession
         region.Size = size;
 
         _changed.Add((region.GetType(), region.Index));
-        _undo.Clear();
+        ForgetUndo();
         Changed?.Invoke();
     }
 

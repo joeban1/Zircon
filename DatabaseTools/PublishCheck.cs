@@ -40,7 +40,7 @@ public static class PublishCheck
 
         CheckStructure(current, candidate, report);
         CheckIndexes(current, candidate, report);
-        CheckCurrencies(candidate, report);
+        CheckCurrencies(current, candidate, report);
         CheckLinks(candidate, current, candidate, "game data", report);
 
         if (players == null)
@@ -92,7 +92,12 @@ public static class PublishCheck
                 continue;
             }
 
-            HashSet<string> known = [.. new DBMapping(ReferenceCatalog.Assemblies, type).Properties.Select(x => x.PropertyName)];
+            List<DBValue> stored = new DBMapping(ReferenceCatalog.Assemblies, type).Properties;
+            HashSet<string> known = [.. stored.Select(x => x.PropertyName)];
+
+            foreach (DBValue value in stored)
+                if (table.Columns.FirstOrDefault(x => x.Name == value.PropertyName) is { } column && column.Type != value.PropertyType)
+                    report.Errors.Add($"{table.Name}.{column.Name} is stored as {column.Type.Name}, but this version of the server expects {value.PropertyType.Name}.");
 
             foreach (System.Reflection.PropertyInfo property in type.GetProperties())
                 if (Attribute.GetCustomAttribute(property, typeof(MigrationPropertyAttribute)) is MigrationPropertyAttribute migration)
@@ -128,9 +133,22 @@ public static class PublishCheck
         }
     }
 
-    private static void CheckCurrencies(RawDatabase candidate, CheckReport report)
+    private static void CheckCurrencies(RawDatabase current, RawDatabase candidate, CheckReport report)
     {
-        RawTable table = candidate.Table(nameof(CurrencyInfo));
+        RawTable table = candidate.Table(nameof(CurrencyInfo)), before = current.Table(nameof(CurrencyInfo));
+
+        //Balances belong to a currency by its number. If two currencies swapped their type, everyone's Game Gold would
+        //turn into Hunt Gold, although nothing looks missing.
+        foreach (RawRecord old in before?.Records ?? [])
+        {
+            CurrencyType type = (CurrencyType)Convert.ToInt32(before.Value(old, nameof(CurrencyInfo.Type)));
+            if (type == CurrencyType.Other) continue;
+
+            RawRecord now = table?.Find(old.Index);
+
+            if (now == null || Convert.ToInt32(table.Value(now, nameof(CurrencyInfo.Type))) != (int)type)
+                report.Errors.Add($"Currency #{old.Index} was {type} and has to stay that. Player balances depend on it.");
+        }
 
         foreach (CurrencyType type in new[] { CurrencyType.Gold, CurrencyType.GameGold, CurrencyType.HuntGold })
         {

@@ -12,6 +12,9 @@ internal static class Program
     /// <summary>Creating this file asks a running host to stop the server and close.</summary>
     public const string StopFile = "stop.request";
 
+    /// <summary>Written just before a requested stop closes the program, to say whether everything was saved.</summary>
+    public const string ReceiptFile = "stop.receipt";
+
     private static FileStream _lock;
 
     [STAThread]
@@ -35,6 +38,7 @@ internal static class Program
         try
         {
             File.Delete(StopFile);
+            File.Delete(ReceiptFile);
 
             HostConfig.Load();
 

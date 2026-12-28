@@ -1,3 +1,4 @@
+using Library;
 using System;
 using System.Collections.Concurrent;
 using System.Threading;
@@ -58,6 +59,30 @@ namespace Server.Envir
 
             HostActions.Enqueue(action);
             return true;
+        }
+
+        private static string DatabaseRoot = @".\Database\";
+
+        /// <summary>
+        /// Loads a database and prepares the world as a real start would, without opening the network or saving.
+        /// Throws what a real start would have run into. Only for a separate process and a copy of the files.
+        /// </summary>
+        public static void TryStart(string databaseFolder)
+        {
+            if (Phase != EnvirPhase.Stopped || EnvirThread != null) throw new InvalidOperationException("The server is running.");
+
+            DatabaseRoot = databaseFolder.TrimEnd('\\') + "\\";
+
+            try
+            {
+                Now = Time.Now;
+                StartEnvir();
+            }
+            finally
+            {
+                StopEnvir();
+                DatabaseRoot = @".\Database\";
+            }
         }
 
         private static void ProcessHostActions()

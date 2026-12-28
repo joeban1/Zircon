@@ -64,7 +64,7 @@ try {
     Check 'The first install works' ((Call 'install' $s $hash) -eq 0)
     $a = Tree $server
 
-    Refused 'A move that breaks half way leaves nothing behind' { Call 'cutover' (Next) '' '' 'cutover' } 'undone'
+    Refused 'A move that breaks half way leaves nothing behind' { Call 'cutover' (Next) '' '' 'copy-4' } 'put back'
     $open = [IO.File]::Open("$old\Server.exe", 'Open', 'Read', 'Read')
     $code = Call 'cutover' (Next)
     Check 'The move waits for the old server to be closed' ($code -eq 1 -and $output -match 'still open')
@@ -95,6 +95,12 @@ try {
     Check 'An update waits for the server to be closed' ($code -eq 1 -and $output -match 'still open')
     $lock.Dispose()
 
+    $evil = "$root\sneaky"; New-Item -ItemType Directory -Force -Path "$evil\Database" | Out-Null
+    Copy-Item $Good "$evil\Database\Users.db"; New-Manifest $evil 'evil'
+    (Get-Content "$evil\manifest.json" -Raw).Replace('Database\\Users.db', 'x/../Database/Users.db') | Set-Content "$evil\manifest.json" -Encoding UTF8
+    $s = Next; $hash = Upload $evil $s
+    Refused 'and not with a disguised name either' { Call 'install' $s $hash } 'belongs to the installation'
+
     $s = Next; $hash = Upload "$root\b" $s
     $code = Call 'install' $s $hash
     Check 'An update replaces, adds and removes files' ($code -eq 0 -and (Test-Path "$server\New.txt") -and -not (Test-Path "$server\DatabaseTools.pdb"))
@@ -105,6 +111,9 @@ try {
     $s = Next; $hash = Upload $evil $s
     Refused 'A release can not overwrite player data' { Call 'install' $s $hash } 'belongs to the installation'
 
+    # A failed attempt in between must not become the thing to go back to.
+    $s = Next; $hash = Upload $release $s
+    Refused 'A failed update after a good one is taken back' { Call 'install' $s $hash '' 'half-copied' } 'on purpose'
     $code = Call 'rollback' (Next)
     $now = (Tree $server) -split "`n" | Where-Object { $a.Contains($_) }
     Check 'Going back restores the earlier release exactly' ($code -eq 0 -and @($now).Count -eq @($a -split "`n").Count -and -not (Test-Path "$server\New.txt"))
@@ -135,6 +144,7 @@ try {
     $players = Get-Sha "$server\Database\Users.db"
     $code = Call 'back-to-old' (Next)
     Check 'Going back to the old server brings the current data' ($code -eq 0 -and (Get-Sha "$old\Database\Users.db") -eq $players -and (Get-Sha "$old\Database\System.db") -eq $h -and -not (Test-Path "$server\Database\Users.db"))
+    Refused 'A second move that breaks keeps the settings that were there' { Call 'cutover' (Next) '' '' 'copy-4' } 'put back'
     Check 'and the move can be done again later' ((Call 'cutover' (Next)) -eq 0)
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }

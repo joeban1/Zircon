@@ -4,7 +4,8 @@ using MirDB;
 
 namespace Zircon.DatabaseTools;
 
-public sealed record Repair(string Description, Action Apply);
+/// <param name="Suggested">False for a fix that could be unwanted, so it isn't ticked to begin with.</param>
+public sealed record Repair(string Description, Action Apply, bool Suggested = true);
 
 /// <summary>
 /// The old editor made these changes by itself whenever certain screens were opened. Here they are listed first and only
@@ -73,24 +74,22 @@ public static class Repairs
         }
 
         foreach (CurrencyInfo currency in session.GetCollection<CurrencyInfo>().Binding.Where(x => x.DropItem != null && x.DropItem.ItemType != ItemType.Currency))
-            repairs.Add(new Repair($"{currency.DropItem.ItemName} is used by {currency.Name} but isn't a currency item. Change its type.", () => currency.DropItem.ItemType = ItemType.Currency));
+            repairs.Add(new Repair($"{currency.DropItem.ItemName} is used by {currency.Name} but isn't a currency item. Change item #{currency.DropItem.Index} to one.", () => currency.DropItem.ItemType = ItemType.Currency, false));
     }
 
     private static ItemInfo FindOrAddItem(Session session, string name, int image, bool canDrop)
     {
-        ItemInfo item = session.GetCollection<ItemInfo>().Binding.FirstOrDefault(x => x.ItemName == name);
+        //Something else can have the same name, and players may own it. Only a real currency item will do.
+        ItemInfo item = session.GetCollection<ItemInfo>().Binding.FirstOrDefault(x => x.ItemName == name && x.ItemType == ItemType.Currency);
+        if (item != null) return item;
 
-        if (item == null)
-        {
-            item = session.GetCollection<ItemInfo>().CreateNewObject();
-            item.ItemName = name;
-            item.StackSize = 25000;
-            item.Image = image;
-            item.SellRate = 0;
-            item.CanDrop = canDrop;
-        }
-
+        item = session.GetCollection<ItemInfo>().CreateNewObject();
+        item.ItemName = name;
         item.ItemType = ItemType.Currency;
+        item.StackSize = 25000;
+        item.Image = image;
+        item.SellRate = 0;
+        item.CanDrop = canDrop;
         return item;
     }
 

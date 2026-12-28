@@ -248,6 +248,17 @@ public static class Profile
             }
         }
 
+        if (type == typeof(SafeZoneInfo))
+        {
+            bool needed = !Equals(read(nameof(SafeZoneInfo.StartClass)) ?? RequiredClass.None, RequiredClass.None) || Equals(read(nameof(SafeZoneInfo.RedZone)), true);
+
+            if (needed && (read(nameof(SafeZoneInfo.Region)) as MapRegion)?.Map == null)
+                return "A safe zone where players start or respawn needs a region on a map. Without it the server can't start.";
+        }
+
+        if (type == typeof(MapRegion) && self is MapRegion home && home.SafeZones.Count > 0 && read(nameof(MapRegion.Map)) == null)
+            return "This region is a safe zone, so it has to be on a map.";
+
         if (type == typeof(MapRegion) && self is MapRegion region && read(nameof(MapRegion.Map)) as MapInfo != region.Map && region.Size > 0)
             return "This region already has cells drawn on its map. Make a new region instead.";
 

@@ -4,6 +4,14 @@ function Get-Sha([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
+function Resolve-Inside([string]$Root, [string]$Name) {
+    # Windows takes both kinds of slash and dots in between, so a name is only judged after it has been worked out.
+    $base = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
+    $full = [IO.Path]::GetFullPath((Join-Path $base ($Name -replace '/', '\')))
+    if (-not $full.StartsWith($base, 'OrdinalIgnoreCase') -or $full.Length -le $base.Length) { throw "The name $Name points outside $Root." }
+    $full.Substring($base.Length)
+}
+
 function Test-Free([string]$Path) {
     # A program that is running keeps its own file locked, also in another user's session.
     if (-not (Test-Path -LiteralPath $Path)) { return $true }
@@ -74,9 +82,9 @@ function Install-Files([string]$Stage, [string]$Target, [string]$Backup, [string
     if (-not $new -or @($new.Files).Count -eq 0) { throw "There is no release in $Stage." }
 
     foreach ($file in $new.Files) {
+        $file.Path = Resolve-Inside $Target $file.Path
         $top = ($file.Path -split '\\')[0]
         if ($Protected -contains $top) { throw "The release contains $($file.Path), which belongs to the installation. Nothing was changed." }
-        if ($file.Path -match '(^|\\)\.\.(\\|$)' -or [IO.Path]::IsPathRooted($file.Path)) { throw "The release contains a path outside its folder: $($file.Path)" }
         $staged = Join-Path $Stage $file.Path
         if (-not (Test-Path -LiteralPath $staged) -or (Get-Sha $staged) -ne $file.Sha) { throw "$($file.Path) did not arrive in one piece. Nothing was changed." }
     }
@@ -87,7 +95,7 @@ function Install-Files([string]$Stage, [string]$Target, [string]$Backup, [string
     $old = Read-Manifest $recordPath
     $names = @($new.Files | ForEach-Object Path)
     $obsolete = @()
-    if ($old) { $obsolete = @($old.Files | ForEach-Object Path | Where-Object { $names -notcontains $_ -and $Protected -notcontains ($_ -split '\\')[0] }) }
+    if ($old) { $obsolete = @($old.Files | ForEach-Object { Resolve-Inside $Target $_.Path } | Where-Object { $names -notcontains $_ -and $Protected -notcontains ($_ -split '\\')[0] }) }
 
     # Keep everything that is about to be replaced or removed.
     New-Item -ItemType Directory -Force -Path (Join-Path $Backup 'files') | Out-Null
@@ -112,6 +120,8 @@ function Install-Files([string]$Stage, [string]$Target, [string]$Backup, [string
         Stop-IfAsked 'after-copy'
         Copy-Checked (Join-Path $Stage 'manifest.json') $recordPath
         Complete-Change
+        # Only a release that went in properly can be gone back from.
+        Set-Content -LiteralPath (Join-Path $Backup 'installed.txt') -Value $new.Commit
     }
     catch {
         $problem = $_
@@ -126,6 +136,10 @@ function Install-Files([string]$Stage, [string]$Target, [string]$Backup, [string
 function Restore-Files([string]$Backup) {
     $undo = Read-Manifest (Join-Path $Backup 'undo.json')
     if (-not $undo) { throw "$Backup is not a complete backup." }
+
+    # Everything has to be there before anything is changed.
+    foreach ($name in @($undo.Kept)) { if ($name) { $null = Resolve-Inside $undo.Target $name; if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $Backup 'files') $name))) { throw "The backup $Backup is missing $name. Nothing was changed." } } }
+    foreach ($name in @($undo.Added)) { if ($name) { $null = Resolve-Inside $undo.Target $name } }
 
     foreach ($name in @($undo.Kept)) { if ($name) { Copy-Checked (Join-Path (Join-Path $Backup 'files') $name) (Join-Path $undo.Target $name) } }
     foreach ($name in @($undo.Added)) { if ($name) { $path = Join-Path $undo.Target $name; if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force } } }
@@ -169,6 +183,11 @@ function Undo-Everywhere([string]$Backup) {
         if ($entry.Had) { Copy-Checked (Join-Path $Backup $entry.Copy) $entry.Target }
         elseif (Test-Path -LiteralPath $entry.Target) { Remove-Item -LiteralPath $entry.Target -Force }
     }
+}
+
+function Invoke-Tidy([scriptblock]$Body) {
+    # The job itself is finished. Failing to clean up must not make it look as if it failed.
+    try { & $Body } catch { "Note: tidying up did not work. $($_.Exception.Message)" }
 }
 
 function Remove-OldBackups([string]$Folder, [string]$Suffix, [int]$Keep) {

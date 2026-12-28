@@ -78,7 +78,7 @@ internal sealed class RepairForm : Form
         Font = new Font("Segoe UI", 9F);
         ClientSize = new Size(700, 360);
 
-        foreach (Repair repair in repairs) _list.Items.Add(repair.Description, true);
+        foreach (Repair repair in repairs) _list.Items.Add(repair.Description, repair.Suggested);
 
         FlowLayoutPanel buttons = new() { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 40, Padding = new Padding(4) };
         Button cancel = new() { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };

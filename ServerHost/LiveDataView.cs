@@ -37,6 +37,8 @@ internal sealed class LiveDataView : UserControl
         RowHeadersVisible = false, BackgroundColor = SystemColors.Window, BorderStyle = BorderStyle.None, SelectionMode = DataGridViewSelectionMode.CellSelect
     };
 
+    private DateTime _taken;
+
     public LiveDataView()
     {
         foreach ((string name, _, _) in Tables) _table.Items.Add(name);
@@ -67,6 +69,7 @@ internal sealed class LiveDataView : UserControl
             BeginInvoke(() => Show(table));
         });
 
+        if (!asked) _grid.DataSource = null;
         _status.Text = asked ? "Reading..." : "The server isn't running.";
     }
 
@@ -114,6 +117,7 @@ internal sealed class LiveDataView : UserControl
 
     private void Show(DataTable table)
     {
+        _taken = DateTime.Now;
         _grid.DataSource = table;
         foreach (DataGridViewColumn column in _grid.Columns) column.SortMode = DataGridViewColumnSortMode.Automatic;
         _grid.AutoResizeColumns(DataGridViewAutoSizeColumnsMode.DisplayedCells);
@@ -127,6 +131,6 @@ internal sealed class LiveDataView : UserControl
         string text = _filter.Text.Replace("'", "''").Replace("[", "[[]").Replace("%", "[%]").Replace("*", "[*]");
         table.DefaultView.RowFilter = text.Length == 0 ? "" : string.Join(" OR ", table.Columns.Cast<DataColumn>().Select(x => $"CONVERT([{x.ColumnName}], 'System.String') LIKE '%{text}%'"));
 
-        _status.Text = $"{table.DefaultView.Count:#,##0} rows, as of {DateTime.Now:T}.{(table.Rows.Count >= MaxRows ? " More were left out." : "")}";
+        _status.Text = $"{table.DefaultView.Count:#,##0} rows, as of {_taken:T}.{(table.Rows.Count >= MaxRows ? " More were left out." : "")}";
     }
 }

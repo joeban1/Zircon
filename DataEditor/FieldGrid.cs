@@ -42,6 +42,9 @@ internal abstract class FieldGrid : DataGridView
     protected abstract FieldModel FieldAt(int row, int column);
     protected abstract object ValueAt(int row, int column);
 
+    /// <summary>What this row stands for. The rows can change while a list is open over the grid.</summary>
+    protected abstract object RowKey(int row);
+
     /// <summary>The other values of the same record, for rules that depend on them.</summary>
     protected abstract object Read(int row, string field);
 
@@ -159,7 +162,7 @@ internal abstract class FieldGrid : DataGridView
 
         if (field is not { Editable: true } || !HasPopup(field)) return false;
 
-        object current = ValueAt(row, column);
+        object current = ValueAt(row, column), key = RowKey(row);
         Rectangle cell = RectangleToScreen(GetCellDisplayRectangle(column, row, true));
         object result;
 
@@ -194,6 +197,7 @@ internal abstract class FieldGrid : DataGridView
                 break;
         }
 
+        if (row >= RowCount || !ReferenceEquals(RowKey(row), key)) return true;
         if (Equals(result, current) || current == null && result is "") return true;
 
         if (Store(row, column, result) is { } problem) ShowProblem(problem, row, column);

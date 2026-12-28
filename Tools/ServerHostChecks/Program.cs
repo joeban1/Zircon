@@ -5,7 +5,7 @@ using Server.DBModels;
 using Server.Envir;
 using Zircon.DatabaseTools;
 
-//Usage: ServerHostChecks <a System.db to copy> <folder with .map files>
+//Usage: ServerHostChecks <a System.db to copy> <folder with .map files> [folder with a built ServerHost.exe]
 //The simulation can only run once per process, so every check starts this program again in its own copy of the folder.
 Dictionary<string, Action> checks = new()
 {
@@ -17,10 +17,14 @@ Dictionary<string, Action> checks = new()
     ["A final save that works on a second try counts"] = FinalSaveRecovers,
     ["A failed save during play is made up for"] = AutosaveFails,
     ["A mistake in a host request doesn't stop the game"] = BadRequest,
-    ["A damaged database is reported"] = DamagedDatabase
+    ["A damaged database is reported"] = DamagedDatabase,
+    ["A record that can't be written never costs the others"] = UnwritableRecord,
+    ["A trial start finds what would stop a real one"] = TrialStart
 };
 
-if (args.Length == 3 && args[0] == "run")
+if (args.Length == 3 && args[0] != "run") checks["The real window keeps its lock, saves, restarts and confirms a stop"] = null;
+
+if (args.Length >= 3 && args[0] == "run")
 {
     try
     {
@@ -36,7 +40,7 @@ if (args.Length == 3 && args[0] == "run")
     }
 }
 
-if (args.Length != 2 || !File.Exists(args[0]) || !Directory.Exists(args[1]))
+if (args.Length is not (2 or 3) || !File.Exists(args[0]) || !Directory.Exists(args[1]))
 {
     Console.WriteLine("ServerHostChecks <System.db> <map folder>");
     return 2;
@@ -54,6 +58,14 @@ try
         foreach (string file in Directory.GetFiles(AppContext.BaseDirectory)) File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
         File.Copy(args[0], Path.Combine(folder, "Database", "System.db"));
         File.WriteAllText(Path.Combine(folder, "maps.txt"), Path.GetFullPath(args[1]));
+
+        if (checks[check.name] == null)
+        {
+            string problem = TryWindow(Path.GetFullPath(args[2]), folder, args[1], 17100 + check.i * 2);
+            if (problem != null) Interlocked.Increment(ref failed);
+            Console.WriteLine($"{(problem == null ? "PASS" : "FAIL")}  {check.name}{(problem == null ? "" : "\n" + problem)}");
+            return;
+        }
 
         ProcessStartInfo start = new(Path.Combine(folder, "ServerHostChecks.exe")) { RedirectStandardOutput = true, UseShellExecute = false, WorkingDirectory = root };
         start.ArgumentList.Add("run");
@@ -282,6 +294,127 @@ static void BadRequest()
     Stop();
     True(!SEnvir.TryRunOnGameThread(() => { }), "A stopped server took a request");
     True(SavedAccounts().Length == 1, "The account wasn't saved");
+}
+
+static void UnwritableRecord()
+{
+    Start();
+    for (int i = 0; i < 6; i++) AddAccount($"{i}@example.com");
+
+    AccountInfo broken = null;
+    OnGameThread(() => (broken = SEnvir.AccountInfoList.Binding[2]).Password = null);
+    SEnvir.RequestStop();
+    WaitFor(() => SEnvir.Fault != null, "the save to fail");
+    True(SavedAccounts().Length == 0, "Half a table was written");
+    broken.Password = [];
+    WaitFor(Ended, "it to stop");
+    True(SEnvir.FinalSaveConfirmed, $"It never recovered: {SEnvir.Fault}");
+    True(SavedAccounts().Length == 6, $"Only {SavedAccounts().Length} of 6 accounts were saved");
+}
+
+static void TrialStart()
+{
+    string folder = Path.GetFullPath("Trial");
+    Directory.CreateDirectory(folder);
+    File.Copy(@"Database\System.db", Path.Combine(folder, "System.db"));
+    string before = RawDatabase.HashFile(@"Database\System.db");
+
+    SEnvir.TryStart(folder);
+    True(!Listening() && SEnvir.Phase == EnvirPhase.Stopped, "A trial start left something running");
+
+    MirDB.Session session = new(MirDB.SessionMode.System, folder + "\\", folder + "\\") { BackUp = false };
+    session.Initialize(ReferenceCatalog.Assemblies);
+    session.GetCollection<Library.SystemModels.SafeZoneInfo>().Binding.First(x => x.StartClass != Library.RequiredClass.None).Region = null;
+    session.Save(true);
+
+    try
+    {
+        SEnvir.TryStart(folder);
+    }
+    catch (NullReferenceException)
+    {
+        True(RawDatabase.HashFile(@"Database\System.db") == before, "The real database was touched");
+        return;
+    }
+
+    throw new CheckFailed("A start zone without a region was not noticed");
+}
+
+/// <summary>Uses the program people will use, in its own folder, the way the deploy scripts do.</summary>
+static string TryWindow(string release, string folder, string maps, int port)
+{
+    foreach (string file in Directory.GetFiles(release)) File.Copy(file, Path.Combine(folder, Path.GetFileName(file)), true);
+    Directory.CreateDirectory(Path.Combine(folder, "Config"));
+    Directory.CreateDirectory(Path.Combine(folder, "Translations"));
+    File.WriteAllText(Path.Combine(folder, "Config", "ExperienceList.txt"), "0");
+    File.WriteAllText(Path.Combine(folder, "Server.ini"), $"[Network]\nIPAddress=127.0.0.1\nPort={port}\nUserCountPort={port + 1}\n[System]\nCheckVersion=False\nMapPath={Path.GetFullPath(maps)}\n", System.Text.Encoding.Unicode);
+
+    MirDB.Session session = new(MirDB.SessionMode.Users, Path.Combine(folder, "Database") + "\\", folder + "\\") { BackUp = false };
+    session.Initialize(ReferenceCatalog.Assemblies);
+    session.Save(true);
+
+    string exe = Path.Combine(folder, "ServerHost.exe"), lockFile = Path.Combine(folder, "host.lock"), receipt = Path.Combine(folder, "stop.receipt");
+    List<Process> started = [];
+
+    bool Free()
+    {
+        try
+        {
+            File.Open(lockFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    bool Wait(Func<bool> condition)
+    {
+        for (Stopwatch watch = Stopwatch.StartNew(); watch.Elapsed < TimeSpan.FromSeconds(25); Thread.Sleep(50))
+            if (condition()) return true;
+        return false;
+    }
+
+    bool Connects()
+    {
+        try
+        {
+            using TcpClient client = new();
+            client.Connect(IPAddress.Loopback, port);
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
+    try
+    {
+        for (int round = 1; round <= 2; round++)
+        {
+            //From another folder, as a shortcut without a "start in" folder would.
+            started.Add(Process.Start(new ProcessStartInfo(exe, "--start") { WorkingDirectory = Path.GetTempPath(), UseShellExecute = false }));
+            if (!Wait(Connects)) return $"Round {round}: nobody can connect.";
+            if (Free()) return $"Round {round}: it runs without holding its lock.";
+
+            File.WriteAllText(Path.Combine(folder, "stop.request"), $"request-{round}");
+            if (!Wait(() => started[^1].HasExited)) return $"Round {round}: it didn't close when asked.";
+            if (!Free()) return $"Round {round}: the lock is still held.";
+
+            string[] answer = File.Exists(receipt) ? File.ReadAllLines(receipt) : [];
+            if (answer.Length < 2 || answer[0] != $"request-{round}" || answer[1] != "clean") return $"Round {round}: no clean receipt, but '{string.Join(" ", answer)}'.";
+        }
+
+        if (!File.ReadAllText(Path.Combine(folder, "Logs.txt")).Contains("Final save completed.")) return "The log doesn't mention the final save.";
+        return Directory.Exists(Path.Combine(Path.GetTempPath(), "Config")) && File.Exists(Path.Combine(Path.GetTempPath(), "Errors.txt")) ? "It wrote into the folder it was started from." : null;
+    }
+    finally
+    {
+        foreach (Process process in started.Where(x => !x.HasExited)) process.Kill();
+        foreach (Process process in started) process.WaitForExit();
+    }
 }
 
 static void DamagedDatabase()

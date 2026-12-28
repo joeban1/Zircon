@@ -242,11 +242,19 @@ namespace MirDB
                 SystemVersionPending = true;
             }
 
-            Parallel.ForEach(Collections, x =>
+            try
             {
-                if (x.Value.IsSystemData ? SystemVersionPending : UsersChangesPending)
-                    x.Value.SaveObjects();
-            });
+                Parallel.ForEach(Collections, x =>
+                {
+                    if (x.Value.IsSystemData ? SystemVersionPending : UsersChangesPending)
+                        x.Value.SaveObjects();
+                });
+            }
+            catch
+            {
+                DiscardSaveData();
+                throw;
+            }
 
             if (commit)
                 Commit(SystemVersionPending, UsersChangesPending);
@@ -260,7 +268,8 @@ namespace MirDB
                 SystemVersionPending = true;
             }
 
-            Commit(HasSystemChanges() || SystemVersionPending, HasUserChanges() || UsersChangesPending);
+            //Writes what the last Save prepared. Looking for newer changes here would read lists the game is changing.
+            Commit(SystemVersionPending, UsersChangesPending);
         }
         private void Commit(bool systemChanged, bool usersChanged)
         {
@@ -271,15 +280,19 @@ namespace MirDB
             }
             catch
             {
-                //Drop half-used save lists, otherwise the next save would write out-of-date records.
-                foreach (ADBCollection collection in Collections.Values)
-                    collection.DiscardSaveData();
-
+                DiscardSaveData();
                 throw;
             }
 
             SystemVersionPending = false;
             UsersChangesPending = false;
+        }
+
+        /// <summary>After a failed save everything counts as changed again, so the next one writes all of it.</summary>
+        private void DiscardSaveData()
+        {
+            foreach (ADBCollection collection in Collections.Values)
+                collection.DiscardSaveData();
         }
 
         private void SaveSystem(bool systemChanged)

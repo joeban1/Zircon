@@ -7,9 +7,16 @@ using Server;
 
 namespace Zircon.DatabaseTools;
 
-public sealed record ImportResult(string ResultPath, IReadOnlyList<RecordChange> Changes, IReadOnlyList<string> Problems)
+public sealed record ImportResult(string ResultPath, IReadOnlyList<RecordChange> Changes, IReadOnlyList<string> Problems, string BasedOn, string ResultHash)
 {
     public bool Allowed => Problems.Count == 0;
+
+    /// <summary>Removes the scratch copy, which has its own folder that nothing else uses.</summary>
+    public void Discard()
+    {
+        string folder = Path.GetDirectoryName(Path.GetDirectoryName(ResultPath));
+        if (Path.GetFileName(folder).StartsWith("import-") && Directory.Exists(folder)) Directory.Delete(folder, true);
+    }
 }
 
 /// <summary>
@@ -40,12 +47,12 @@ public static class JsonTransfer
     {
         if (editor.HasChanges) throw new EditProblem("Save or undo your changes first.");
 
-        string scratch = Path.Combine(editor.Folder, "Import");
-        if (Directory.Exists(scratch)) Directory.Delete(scratch, true);
+        string scratch = Path.Combine(editor.Folder, $"import-{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(scratch, "Database"));
 
         string result = Path.Combine(scratch, "Database", "System.db");
         File.Copy(editor.WorkingPath, result);
+        string basedOn = RawDatabase.HashFile(result);
 
         string tool = Path.Combine(AppContext.BaseDirectory, ToolName + ".dll");
 
@@ -67,12 +74,51 @@ public static class JsonTransfer
         if (process.ExitCode != 0 && problems.Count == 0)
             problems.Add("The import failed. " + (errors.Result.Length > 0 ? errors.Result.Split('\n')[0].Trim() : output.Trim()));
 
-        if (problems.Count > 0) return new ImportResult(result, [], problems);
+        if (problems.Count > 0) return Refuse(result, basedOn, problems);
 
         RawDatabase before = RawDatabase.Load(editor.WorkingPath), after = RawDatabase.Load(result);
         CheckReport report = PublishCheck.Run(before, after, null);
+        List<RecordChange> changes = DatabaseDiff.Compare(before, after);
 
-        return new ImportResult(result, DatabaseDiff.Compare(before, after), report.Errors);
+        problems.AddRange(report.Errors);
+        problems.AddRange(FindUnclearLinks(before, after, changes));
+
+        return problems.Count > 0 ? Refuse(result, basedOn, problems) : new ImportResult(result, changes, [], basedOn, after.FileHash);
+    }
+
+    private static ImportResult Refuse(string result, string basedOn, List<string> problems)
+    {
+        ImportResult refused = new(result, [], problems, basedOn, null);
+        refused.Discard();
+        return refused;
+    }
+
+    /// <summary>
+    /// The file only holds names, and the converter takes the first record with that name. If there are more, it is a guess.
+    /// </summary>
+    private static IEnumerable<string> FindUnclearLinks(RawDatabase before, RawDatabase after, List<RecordChange> changes)
+    {
+        HashSet<(string, int)> touched = [.. changes.Where(x => x.Kind != ChangeKind.Removed).Select(x => (x.Table, x.Index))];
+
+        foreach (LinkField link in ReferenceCatalog.Links.Where(x => !ReferenceCatalog.IsPlainNumber(x)))
+        {
+            RawTable owner = after.Table(link.Owner), target = after.Table(link.Target);
+            if (owner == null || target == null) continue;
+
+            foreach (RawRecord record in owner.Records.Where(x => touched.Contains((link.Owner, x.Index))))
+            {
+                int index = link.Read(owner, record);
+                RawRecord old = before.Table(link.Owner)?.Find(record.Index);
+
+                if (index == 0 || old != null && link.Read(before.Table(link.Owner), old) == index) continue;
+
+                RawRecord linked = target.Find(index);
+                if (linked == null) continue;
+
+                string name = target.Identity(linked);
+                if (target.CountIdentity(name) > 1) yield return $"{link.Owner} #{record.Index} links to '{name}' as its {link.Column}, but {target.CountIdentity(name)} records have that name.";
+            }
+        }
     }
 
     /// <summary>The part that runs in its own process. Returns what is wrong, or nothing if the result was saved.</summary>

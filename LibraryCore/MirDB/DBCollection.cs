@@ -20,7 +20,8 @@ namespace MirDB
 
         private bool VersionValid;
         private bool CollectionChanged;
-        private List<T> SaveList;
+        private List<byte[]> SaveList;
+        private int SaveIndex;
 
 
         public DBCollection(Session session)
@@ -140,9 +141,10 @@ namespace MirDB
 
         internal override void SaveObjects()
         {
-            if (ReadOnly || SaveList != null) return;
+            if (ReadOnly) return;
 
-            SaveList = new List<T>(Binding.Count);
+            //Only kept once it is complete: a record that can't be written must never leave half a table behind.
+            List<byte[]> list = new List<byte[]>(Binding.Count);
 
             foreach (T ob in Binding)
             {
@@ -151,10 +153,16 @@ namespace MirDB
                 if (!VersionValid || ob.IsModified)
                     ob.Save();
 
-                SaveList.Add(ob);
+                list.Add(ob.RawData);
             }
 
+            SaveList = list;
+            SaveIndex = Index;
             VersionValid = true;
+
+            //From here on this counts as saved. The file is written on another thread, so clearing this later would
+            //forget anything that is added or deleted in the meantime.
+            CollectionChanged = false;
         }
 
         internal override byte[] GetSaveData()
@@ -162,19 +170,18 @@ namespace MirDB
             using (MemoryStream mStream = new MemoryStream())
             using (BinaryWriter writer = new BinaryWriter(mStream))
             {
-                writer.Write(Index);
+                writer.Write(SaveIndex);
                 writer.Write(SaveList.Count);
 
-                foreach (T ob in SaveList)
+                foreach (byte[] data in SaveList)
                 {
-                    writer.Write(ob.RawData.Length);
-                    writer.Write(ob.RawData);
+                    writer.Write(data.Length);
+                    writer.Write(data);
                 }
 
                 mStream.Seek(4, SeekOrigin.Begin);
 
                 SaveList = null;
-                CollectionChanged = false;
                 return mStream.ToArray();
             }
 

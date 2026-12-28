@@ -38,7 +38,7 @@ Invoke-Script {
             $database = Join-Path $settings.Client 'Data\System.db'
             $runs = @(
                 @{ Exe = 'checks\DataEditorChecks.exe'; Arguments = "`"$database`"" },
-                @{ Exe = 'hostchecks\ServerHostChecks.exe'; Arguments = "`"$database`" `"$(Join-Path $settings.Client 'Map')`"" }
+                @{ Exe = 'hostchecks\ServerHostChecks.exe'; Arguments = "`"$database`" `"$(Join-Path $settings.Client 'Map')`" `"$(Join-Path $artifacts 'server')`"" }
             ) | ForEach-Object {
                 $exe = Join-Path $artifacts $_.Exe
                 @{ Log = "$exe.log"; Process = (Start-Process -FilePath $exe -ArgumentList $_.Arguments -NoNewWindow -PassThru -RedirectStandardOutput "$exe.log") }
