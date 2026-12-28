@@ -63,6 +63,7 @@ function Get-State([string]$Path) { if (Test-Path -LiteralPath $Path) { Get-Sha 
 
 # Each item has To, and From for a copy or nothing for a removal. With -KeepOpen the caller decides when it is finished.
 function Invoke-Change([object[]]$Items, [string]$Backup, [string]$Stamp, [switch]$KeepOpen) {
+    if (Test-Path -LiteralPath (Join-Path $Backup 'undo.json')) { throw "The backup $Backup is already in use. Nothing was changed." }
     if (Test-Path -LiteralPath $script:journal) { throw "An earlier job is still unfinished ($script:journal)." }
     New-Item -ItemType Directory -Force -Path $Backup | Out-Null
 
@@ -141,6 +142,7 @@ function Repair-Change {
     }
     else {
         Undo-Change $note.Backup
+        $script:repaired = $note.Action
         "An earlier job was cut off on $($note.Started). Its changes have been undone."
     }
 }
@@ -179,5 +181,5 @@ function Invoke-Tidy([scriptblock]$Body) {
 
 function Remove-OldBackups([string]$Folder, [string]$Suffix, [int]$Keep) {
     # Only folders these scripts made themselves, recognised by their name.
-    Get-ChildItem -LiteralPath $Folder -Directory | Where-Object { $_.Name -match "^\d{8}-\d{6}-$Suffix$" } | Sort-Object Name -Descending | Select-Object -Skip $Keep | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+    Get-ChildItem -LiteralPath $Folder -Directory | Where-Object { $_.Name -match "^\d{8}-\d{6}(-[0-9a-f]{8})?-$Suffix$" } | Sort-Object Name -Descending | Select-Object -Skip $Keep | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
 }

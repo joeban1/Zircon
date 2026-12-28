@@ -40,6 +40,24 @@ namespace Server.Envir
 
         public static DateTime LastSaved { get; private set; }
 
+        /// <summary>Why the log file can't be written, or null. The game goes on without it.</summary>
+        public static string LogFault { get; private set; }
+
+        private static void TryWriteLogs()
+        {
+            try
+            {
+                WriteLogs();
+                LogFault = null;
+            }
+            catch (Exception ex)
+            {
+                //This runs on its own thread, where an error would end the whole program.
+                if (LogFault == null) Log("The log file can't be written: " + ex.Message);
+                LogFault = ex.Message;
+            }
+        }
+
         /// <summary>Asks the simulation to stop. Safe in any phase, including while it is still loading.</summary>
         public static void RequestStop()
         {
@@ -145,14 +163,7 @@ namespace Server.Envir
             {
                 HostActions.Clear();
 
-                try
-                {
-                    WriteLogs();
-                }
-                catch (Exception ex)
-                {
-                    Log(ex.ToString());
-                }
+                TryWriteLogs();
 
                 Phase = _fault == null && FinalSaveConfirmed ? EnvirPhase.Stopped : EnvirPhase.Faulted;
             }

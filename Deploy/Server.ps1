@@ -69,6 +69,14 @@ function Assert-Space([int]$Megabytes) {
     if ($free -lt $Megabytes) { throw "Only $free MB is free on the server, and this needs $Megabytes MB. Nothing was changed." }
 }
 
+# The program that is going to run has to load the real data, player by player, before it gets it. A table or record it
+# doesn't know would be dropped at its first save. $Program is the folder of that program.
+function Assert-CanRun([string]$Program, [string]$System, [string]$Users, [string]$Config) {
+    'Checking that this version can run the player data...'
+    & (Join-Path $Program 'DatabaseTool.exe') check $System $System --players $Users --config $Config --strict
+    if ($LASTEXITCODE -ne 0) { throw 'This version of the server would lose player data or not start. Nothing was changed.' }
+}
+
 function Expand-Stage {
     $zip = "$stage.zip"
     if (-not (Test-Path -LiteralPath $zip)) { throw 'The upload is missing.' }
@@ -126,17 +134,32 @@ try {
             Assert-Space 300
             Expand-Stage
             $items = @(Get-ReleaseItems $stage $Server $protected 'installed.json')
+            if (Test-Path -LiteralPath $players) { Assert-CanRun $stage $master $players (Join-Path $Server 'Server.ini') }
             Invoke-Change $items (Join-Path $backups "$Stamp-app") $Stamp
             "Installed $((Read-Manifest (Join-Path $Server 'installed.json')).Commit)."
             Invoke-Tidy { Remove-Item -LiteralPath $stage -Recurse -Force; Remove-OldBackups $backups 'app' 3 }
         }
 
         'rollback' {
+            if ($script:repaired -eq 'rollback') { "Back to $((Read-Manifest (Join-Path $Server 'installed.json')).Commit). The database and settings were not touched."; break }
+
             # The first release has nothing before it, and undoing that would leave no server at all.
-            $backup = Get-ChildItem -LiteralPath $backups -Directory | Where-Object { $_.Name -match '^\d{8}-\d{6}-app$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'done.txt')) } | Sort-Object Name -Descending | Select-Object -First 1
+            $backup = Get-ChildItem -LiteralPath $backups -Directory | Where-Object { $_.Name -match '^\d{8}-\d{6}(-[0-9a-f]{8})?-app$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'done.txt')) } | Sort-Object Name -Descending | Select-Object -First 1
             if (-not $backup -or -not (Get-Content -LiteralPath (Join-Path $backup.FullName 'undo.json') -Raw | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.To -like '*\installed.json' -and $_.Before -ne $missing })) { throw 'There is no earlier release to go back to.' }
 
-            [IO.File]::WriteAllText($script:journal, ([pscustomobject]@{ Backup = $backup.FullName; Stamp = $Stamp; Started = (Get-Date -Format s) } | ConvertTo-Json))
+            if (Test-Path -LiteralPath $players) {
+                # Put the earlier version together somewhere else and let it try first.
+                $trial = Join-Path $Work "trial-$Stamp"
+                foreach ($file in (Read-Manifest (Join-Path $Server 'installed.json')).Files) { $name = Resolve-Inside $Server $file.Path; Copy-Checked (Join-Path $Server $name) (Join-Path $trial $name) }
+                $entries = Get-Content -LiteralPath (Join-Path $backup.FullName 'undo.json') -Raw | ConvertFrom-Json
+                foreach ($entry in $entries) {
+                    $target = Join-Path $trial (Resolve-Inside $Server $entry.To.Substring($Server.TrimEnd('\').Length + 1))
+                    if ($entry.Before -ne $missing) { Copy-Checked (Join-Path $backup.FullName $entry.Keep) $target } elseif (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
+                }
+                try { Assert-CanRun $trial $master $players (Join-Path $Server 'Server.ini') } finally { Remove-Item -LiteralPath $trial -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+
+            [IO.File]::WriteAllText($script:journal, ([pscustomobject]@{ Action = 'rollback'; Backup = $backup.FullName; Stamp = $Stamp; Started = (Get-Date -Format s) } | ConvertTo-Json))
             Undo-Change $backup.FullName
             "Back to $((Read-Manifest (Join-Path $Server 'installed.json')).Commit). The database and settings were not touched."
         }
@@ -150,6 +173,8 @@ try {
             foreach ($name in 'Database\System.db', 'Database\Users.db', 'Server.ini', 'Config', 'Translations') {
                 if (-not (Test-Path -LiteralPath (Join-Path $Old $name))) { throw "$name is missing in the old folder. Nothing was changed." }
             }
+
+            Assert-CanRun $Server (Join-Path $Old 'Database\System.db') (Join-Path $Old 'Database\Users.db') (Join-Path $Old 'Server.ini')
 
             # Store holds payments that were not handled yet.
             $folders = @('Config', 'Translations', 'Database\Store' | ForEach-Object { Join-Path $Old $_ } | Where-Object { Test-Path -LiteralPath $_ })
@@ -165,6 +190,12 @@ try {
         'back-to-old' {
             Assert-Installed
             Assert-OldClosed
+
+            # The old program can't be asked, but its own files show every table and field it knows.
+            foreach ($name in 'System.db', 'Users.db') {
+                & (Join-Path $Server 'DatabaseTool.exe') format (Join-Path $Old "Database\$name") (Join-Path $Server "Database\$name")
+                if ($LASTEXITCODE -ne 0) { throw "The old server can't read everything in the current $name, and would drop it. Nothing was changed." }
+            }
 
             $files = @()
             $store = Join-Path $Server 'Database\Store'
@@ -197,6 +228,7 @@ try {
             'Checking against the player data, with a trial start...'
             & (Join-Path $Server 'DatabaseTool.exe') check $master $file --players $players --config (Join-Path $Server 'Server.ini')
             if ($LASTEXITCODE -ne 0) { throw 'This database would harm the players or stop the server. Nothing was changed.' }
+            if ((Get-Sha $file) -ne $Hash) { throw 'The upload changed while it was being checked. Nothing was changed.' }
 
             $backup = Join-Path $backups "$Stamp-db"
             Copy-Checked $players (Join-Path $backup 'Users.db')

@@ -20,7 +20,8 @@ Dictionary<string, Action> checks = new()
     ["A damaged database is reported"] = DamagedDatabase,
     ["A record that can't be written never costs the others"] = UnwritableRecord,
     ["A trial start finds what would stop a real one"] = TrialStart,
-    ["A record that can't be written doesn't stop the game"] = UnwritableDuringPlay
+    ["A record that can't be written doesn't stop the game"] = UnwritableDuringPlay,
+    ["A log file that can't be written doesn't stop the game"] = LogBlocked
 };
 
 if (args.Length == 3 && args[0] != "run") checks["The real window keeps its lock, saves, restarts and confirms a stop"] = null;
@@ -332,6 +333,17 @@ static void UnwritableDuringPlay()
     WaitFor(() => SEnvir.LastSaved > since, "a save to work again");
     Stop();
     True(SEnvir.FinalSaveConfirmed && SavedAccounts().Length == 2, $"Saved {SavedAccounts().Length} of 2 accounts: {SEnvir.Fault}");
+}
+
+static void LogBlocked()
+{
+    using FileStream blocked = new("Logs.txt", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    Start();
+    WaitFor(() => SEnvir.LogFault != null, "the log to be written");
+    AddAccount("still@example.com");
+    True(SEnvir.Phase == EnvirPhase.Running, "The game stopped");
+    Stop();
+    True(SEnvir.FinalSaveConfirmed && SavedAccounts().Length == 1, "The account wasn't saved");
 }
 
 static void TrialStart()

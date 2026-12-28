@@ -146,6 +146,18 @@ exit 0
     $s = Next; $hash = Upload $evil $s
     Refused 'A release can not overwrite player data' { Call 'install' $s $hash } 'belongs to the installation'
 
+    # A version that can't run the data is found out before it is installed. Its checking program always says no.
+    Copy-Item "$root\b" "$root\bad" -Recurse; Copy-Item "$env:SystemRoot\System32\where.exe" "$root\bad\DatabaseTool.exe" -Force; New-Manifest "$root\bad" 'bad'
+    $s = Next; $hash = Upload "$root\bad" $s
+    Refused 'A version that can not run the player data is not installed' { Call 'install' $s $hash } 'would lose player data'
+
+    # Cut off while going back, and asked again: one step back, not two.
+    $s = Next; $hash = Upload $release $s
+    $code = Call 'install' $s $hash
+    $code = Call 'rollback' (Next) '' '' 'kill-undo-2'
+    $code = Call 'rollback' (Next)
+    Check 'Going back twice because the first was cut off is still one step' ($code -eq 0 -and (Read-Manifest "$server\installed.json").Commit -eq 'release-b')
+
     # A failed attempt in between must not become the thing to go back to.
     $s = Next; $hash = Upload $release $s
     Refused 'A failed update after a good one is taken back' { Call 'install' $s $hash '' 'half-copied' } 'on purpose'

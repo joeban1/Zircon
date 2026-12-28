@@ -1857,7 +1857,7 @@ namespace Server.Envir
                     continue;
                 }
 
-                WriteLogs();
+                TryWriteLogs();
 
                 NextLogTime = Now.AddSeconds(10);
             }

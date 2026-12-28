@@ -572,6 +572,16 @@ void Json()
         Same(price + 1, ((ItemInfo)editor.Session.FindRecord(typeof(ItemInfo), item.Index)).Price, "Price after accepting");
     }
 
+    //The same stat twice on one item.
+    EditorSession doubled = Fresh();
+    ItemInfo ring = (ItemInfo)doubled.Add(TypeModel.Of(typeof(ItemInfo)), new Dictionary<string, object> { ["ItemName"] = "Doubled" });
+    ChildModel stats = TypeModel.Of(typeof(ItemInfo)).Children.Single(x => x.Name == "ItemStats");
+    foreach (int amount in new[] { 1, 2 }) doubled.Add(TypeModel.Of(typeof(ItemInfoStat)), new Dictionary<string, object> { ["Stat"] = Stat.MaxDC, ["Amount"] = amount }, stats, ring);
+    doubled.Save();
+    string doubledFile = Path.Combine(root, "doubled.json");
+    JsonTransfer.Export(doubled.Session, typeof(ItemInfo), [ring], doubledFile);
+    True(!JsonTransfer.Try(doubled, typeof(ItemInfo), doubledFile).Allowed, "One of two equal stats was dropped");
+
     //Two shop rows for two items that share a name look the same in a file.
     EditorSession twinShop = Fresh();
     ItemInfo first = (ItemInfo)twinShop.Add(TypeModel.Of(typeof(ItemInfo)), new Dictionary<string, object> { ["ItemName"] = "Twin" }), second = (ItemInfo)twinShop.Add(TypeModel.Of(typeof(ItemInfo)), new Dictionary<string, object> { ["ItemName"] = "Twin" });

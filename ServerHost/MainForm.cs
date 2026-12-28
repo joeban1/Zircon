@@ -256,7 +256,8 @@ internal sealed class MainForm : Form
         _status[4].Text = $"Connection delay: {SEnvir.ConDelay:#,##0} ms, save delay: {SEnvir.SaveDelay:#,##0} ms";
         _status[5].Text = $"Received: {Size(SEnvir.TotalBytesReceived)} ({Size(SEnvir.DownloadSpeed)}/s)";
         _status[6].Text = $"Sent: {Size(SEnvir.TotalBytesSent)} ({Size(SEnvir.UploadSpeed)}/s)";
-        _status[7].Text = SEnvir.LastSaved == default ? "Not saved yet" : $"Last saved: {SEnvir.LastSaved:T}";
+        _status[7].ForeColor = SEnvir.LogFault == null ? SystemColors.ControlText : Color.Red;
+        _status[7].Text = SEnvir.LogFault != null ? "The log file can't be written" : SEnvir.LastSaved == default ? "Not saved yet" : $"Last saved: {SEnvir.LastSaved:T}";
     }
 
     private static string Size(long bytes) => bytes switch
@@ -342,6 +343,13 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            //The settings come first in a save, so they can be in the file although something after them failed.
+            if (HostConfig.TakeFileAsSaved())
+            {
+                SEnvir.Log($"Settings changed: {string.Join(", ", changed)}.");
+                return $"The settings were saved, but another file next to them could not be written. {ex.Message}";
+            }
+
             //What runs and what is in the file must not drift apart.
             foreach ((System.Reflection.PropertyInfo setting, object value) in before) setting.SetValue(null, value);
             if (changed.Contains(nameof(Config.VersionPath))) Config.LoadVersion();

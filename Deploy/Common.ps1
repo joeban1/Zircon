@@ -6,7 +6,8 @@ $ProgressPreference = 'SilentlyContinue'
 $settingsFile = if ($env:ZIRCON_DEPLOY_SETTINGS) { $env:ZIRCON_DEPLOY_SETTINGS } else { Join-Path $PSScriptRoot 'deploy.settings.json' }
 if (-not (Test-Path -LiteralPath $settingsFile)) { "PROBLEM: Copy deploy.settings.example.json to deploy.settings.json and fill it in."; exit 1 }
 $settings = Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+# The time to sort by, and a part that no other job can have.
+$stamp = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 $repo = Split-Path -Parent $PSScriptRoot
 $ssh = if ($settings.Ssh) { $settings.Ssh } else { 'ssh' }
 $scp = if ($settings.Scp) { $settings.Scp } else { 'scp' }

@@ -15,12 +15,14 @@ try
         case "diff": return Diff(args[1], args[2]);
         case "check": return Check(args[1..]);
         case "import": return Import(args[1], args[2], args[3]);
+        case "format": return Format(args[1], args[2]);
     }
 
     Console.WriteLine("""
         DatabaseTool info  <System.db>
         DatabaseTool diff  <before> <after>
-        DatabaseTool check <current System.db> <new System.db> [--players <Users.db>] [--config <Server.ini>]
+        DatabaseTool check <current System.db> <new System.db> [--players <Users.db>] [--config <Server.ini>] [--strict]
+        DatabaseTool format <written by the program that will use it> <file to give it>
         """);
     return 2;
 }
@@ -57,10 +59,31 @@ static int Check(string[] args)
     RawDatabase current = RawDatabase.Load(args[0]), candidate = RawDatabase.Load(args[1]);
     CheckReport report = PublishCheck.Run(current, candidate, players == null ? null : RawDatabase.Load(players), config == null ? [] : ConfigLinks(config));
 
-    if (players != null) TryStarting(args[0], args[1], players, config, report);
+    if (players != null) TryStarting(args.Contains("--strict") ? null : args[0], args[1], players, config, report);
 
     foreach (string line in report.Lines()) Console.WriteLine(line);
     return report.Passed ? 0 : 1;
+}
+
+//A program writes every table and field it knows into its files, also the empty ones. So an old file shows what the program
+//that wrote it can read, and anything else in the new one would be lost.
+static int Format(string known, string offered)
+{
+    RawDatabase program = RawDatabase.Load(known), file = RawDatabase.Load(offered);
+    List<string> problems = [];
+
+    foreach (RawTable table in file.Tables.Where(x => x.Records.Count > 0))
+    {
+        RawTable same = program.Tables.FirstOrDefault(x => x.TypeName == table.TypeName);
+
+        if (same == null) problems.Add($"It doesn't know the table {table.Name} ({table.Records.Count} records).");
+        else
+            problems.AddRange(table.Columns.Where(x => same.Columns.FirstOrDefault(y => y.Name == x.Name)?.Type != x.Type).Select(x => $"It doesn't know the field {table.Name}.{x.Name}, or stores it differently."));
+    }
+
+    foreach (string problem in problems) Console.WriteLine("  ERROR  " + problem);
+    Console.WriteLine(problems.Count == 0 ? "RESULT: SAME FORMAT" : "RESULT: DIFFERENT FORMAT");
+    return problems.Count == 0 ? 0 : 1;
 }
 
 static string Option(string[] args, string name)
@@ -79,6 +102,7 @@ static IEnumerable<(string, string, int)> ConfigLinks(string path)
 
 //The last word is the server itself. It starts on copies in a temporary folder, with the real settings and maps, and does
 //everything a real start does short of opening the network. This finds things no rule here knows about.
+//Without a current database nothing is excused as having been that way before.
 static void TryStarting(string current, string candidate, string users, string config, CheckReport report)
 {
     if (config == null)
@@ -113,7 +137,7 @@ static void TryStarting(string current, string candidate, string users, string c
     if (trial.Removed.Count == 0 && trial.NowhereToStart.Count == 0) return;
 
     //Something is off. It only counts if it isn't already so today.
-    Trial today = Trial.Run(current, users, config);
+    Trial today = current == null ? new Trial([], []) : Trial.Run(current, users, config);
 
     foreach (IGrouping<string, (string Table, int Index)> lost in trial.Removed.Except(today.Removed).GroupBy(x => x.Table))
         report.Errors.Add($"Starting the server with it deletes {lost.Count()} {lost.Key} from the players (#{string.Join(", #", lost.Take(8).Select(x => x.Index))}).");
@@ -180,7 +204,7 @@ internal sealed record Trial(HashSet<(string Table, int Index)> Removed, HashSet
                         if (!record.IsTemporary) removed.Remove((type.Name, record.Index));
 
                 foreach ((MirClass name, RequiredClass flag) in new[] { (MirClass.Warrior, RequiredClass.Warrior), (MirClass.Wizard, RequiredClass.Wizard), (MirClass.Taoist, RequiredClass.Taoist), (MirClass.Assassin, RequiredClass.Assassin) })
-                    if (!SEnvir.SafeZoneInfoList.Binding.Any(x => (x.StartClass & flag) == flag && SEnvir.EnsureSafeZoneBindPoints(x))) nowhere.Add(name);
+                    if (!SEnvir.SafeZoneInfoList.Binding.Any(x => (x.StartClass & flag) == flag && x.ValidBindPoints.Count > 0)) nowhere.Add(name);
             });
 
             return new Trial(removed, nowhere);

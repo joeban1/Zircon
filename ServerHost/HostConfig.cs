@@ -46,6 +46,15 @@ internal static class HostConfig
     /// <summary>Whether somebody edited the file since it was read. Saving would put the old settings back.</summary>
     public static bool ChangedOutside => !Read().AsSpan().SequenceEqual(_loaded);
 
+    /// <summary>After a save that failed: whether Server.ini itself was replaced.</summary>
+    public static bool TakeFileAsSaved()
+    {
+        if (!ChangedOutside) return false;
+
+        _loaded = Read();
+        return true;
+    }
+
     public static void Save()
     {
         if (ChangedOutside) throw new IOException("Server.ini was changed by something else. Close this window and open it again to use the new settings.");

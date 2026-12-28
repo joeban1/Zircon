@@ -165,10 +165,34 @@ public static class JsonTransfer
                 problems.Add($"{Profile.Name(row)} is the name of {same.Count} records (#{string.Join(", #", same)}), so it isn't clear which one to change.");
         }
 
+        using (JsonDocument file = JsonDocument.Parse(File.ReadAllText(jsonPath)))
+            FindMergedChildren(TypeModel.Of(typeof(T)), file.RootElement.EnumerateArray().ToList(), rows, problems);
+
         if (problems.Count > 0) return problems.Distinct().ToList();
 
         session.Save(true);
         return EditorSession.Verify(session, RawDatabase.Load(database));
+    }
+
+    /// <summary>
+    /// The converter also matches the lists inside a record by name. Two entries that look the same become one, and the
+    /// other is deleted. Then there are fewer afterwards than in the file.
+    /// </summary>
+    private static void FindMergedChildren(TypeModel model, IReadOnlyList<JsonElement> written, IReadOnlyList<DBObject> records, List<string> problems)
+    {
+        foreach (ChildModel child in model.Children)
+        {
+            List<JsonElement> inFile = written.Where(x => x.ValueKind == JsonValueKind.Object && x.TryGetProperty(child.Name, out JsonElement list) && list.ValueKind == JsonValueKind.Array)
+                .SelectMany(x => x.GetProperty(child.Name).EnumerateArray()).ToList();
+            if (inFile.Count == 0) continue;
+
+            List<DBObject> now = records.Distinct().SelectMany(child.Get).ToList();
+
+            if (now.Count < inFile.Count)
+                problems.Add($"The file has {inFile.Count} {child.Caption}, but only {now.Count} are left after importing, because some have the same name. Change those by hand.");
+
+            FindMergedChildren(TypeModel.Of(child.ChildType), inFile, now, problems);
+        }
     }
 
     private static object Call(string method, Type type, params object[] arguments)
