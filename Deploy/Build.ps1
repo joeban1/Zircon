@@ -41,9 +41,11 @@ Invoke-Script {
                 @{ Exe = 'hostchecks\ServerHostChecks.exe'; Arguments = "`"$database`" `"$(Join-Path $settings.Client 'Map')`" `"$(Join-Path $artifacts 'server')`"" }
             ) | ForEach-Object {
                 $exe = Join-Path $artifacts $_.Exe
-                @{ Log = "$exe.log"; Process = (Start-Process -FilePath $exe -ArgumentList $_.Arguments -NoNewWindow -PassThru -RedirectStandardOutput "$exe.log") }
+                $process = Start-Process -FilePath $exe -ArgumentList $_.Arguments -NoNewWindow -PassThru -RedirectStandardOutput "$exe.log"
+                $null = $process.Handle   # Without this Windows PowerShell forgets the exit code.
+                @{ Log = "$exe.log"; Process = $process }
             }
-            foreach ($run in $runs) { $null = $run.Process.Handle; $run.Process.WaitForExit() }
+            foreach ($run in $runs) { $run.Process.WaitForExit() }
             foreach ($run in $runs) { Get-Content -LiteralPath $run.Log | Where-Object { $_ -notmatch '^PASS' } }
             if ($runs | Where-Object { $_.Process.ExitCode -ne 0 }) { throw 'A check failed.' }
         }
