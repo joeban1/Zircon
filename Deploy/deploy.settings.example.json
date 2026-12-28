@@ -1,0 +1,11 @@
+{
+  "SshKey": "C:/path/to/private_key",
+  "JumpHost": "user@host-that-can-reach-the-server",
+  "Vm": "user@windows-server",
+  "VmServer": "C:\\ZirconServer",
+  "VmWork": "C:\\ZirconDeploy",
+  "VmOldServer": "C:\\ZirconBuild\\Debug\\Server",
+  "VmClient": "C:\\ZirconBuild\\Debug\\Client",
+  "Client": "C:\\Games\\Zircon",
+  "MirBot": ""
+}

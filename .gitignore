@@ -36,3 +36,6 @@ SpawnDump/bin/
 SpawnDump/obj/
 /.build
 /.codex-build
+
+# Holds addresses and folders of one particular home network.
+/Deploy/deploy.settings.json

@@ -27,7 +27,7 @@ public static class DatabaseDiff
 
             foreach (RawRecord record in a?.Records ?? [])
                 if (b?.Find(record.Index) == null)
-                    changes.Add(new RecordChange(name, record.Index, ChangeKind.Removed, Short(a, record), []));
+                    changes.Add(new RecordChange(name, record.Index, ChangeKind.Removed, Trim(Describe(before, a, record)), []));
 
             foreach (RawRecord record in b?.Records ?? [])
             {
@@ -35,38 +35,74 @@ public static class DatabaseDiff
 
                 if (old == null)
                 {
-                    changes.Add(new RecordChange(name, record.Index, ChangeKind.Added, Short(b, record), []));
+                    changes.Add(new RecordChange(name, record.Index, ChangeKind.Added, Trim(Describe(after, b, record)), []));
                     continue;
                 }
 
-                List<string> fields = ChangedFields(a, old, b, record);
+                List<string> fields = ChangedFields(before, a, old, after, b, record);
 
                 if (fields.Count > 0)
-                    changes.Add(new RecordChange(name, record.Index, ChangeKind.Changed, Short(b, record), fields));
+                    changes.Add(new RecordChange(name, record.Index, ChangeKind.Changed, Trim(Describe(after, b, record)), fields));
             }
         }
 
         return changes;
     }
 
-    private static List<string> ChangedFields(RawTable a, RawRecord old, RawTable b, RawRecord now)
+    private static List<string> ChangedFields(RawDatabase before, RawTable a, RawRecord old, RawDatabase after, RawTable b, RawRecord now)
     {
         List<string> fields = [];
 
         foreach (string column in a.Columns.Concat(b.Columns).Select(x => x.Name).Distinct())
         {
-            string before = RawDatabase.ValueText(a.Value(old, column));
-            string after = RawDatabase.ValueText(b.Value(now, column));
+            object was = a.Value(old, column), isNow = b.Value(now, column);
 
-            if (before == after) continue;
+            if (RawDatabase.ValueText(was) == RawDatabase.ValueText(isNow)) continue;
 
-            fields.Add($"{column}: {Trim(before)} -> {Trim(after)}");
+            fields.Add($"{column}: {Trim(Readable(before, a, column, was))} -> {Trim(Readable(after, b, column, isNow))}");
         }
 
         return fields;
     }
 
-    private static string Short(RawTable table, RawRecord record) => Trim(ReferenceCatalog.Identity(table, record));
+    #region Names instead of numbers
+
+    private static readonly Dictionary<(string, string), string> LinkTargets = ReferenceCatalog.Links.Where(x => !ReferenceCatalog.IsPlainNumber(x)).ToDictionary(x => (x.Owner, x.Column), x => x.Target);
+
+    /// <summary>What a person would call this record, following links such as "this monster drops that item".</summary>
+    private static string Describe(RawDatabase database, RawTable table, RawRecord record, int depth = 0)
+    {
+        return string.Join(", ", ReferenceCatalog.IdentityColumns(table).Take(4)
+            .Select(x => Readable(database, table, table.Columns[x].Name, record.Values[x], depth + 1)).Where(x => x.Length > 0));
+    }
+
+    private static string Readable(RawDatabase database, RawTable table, string column, object value, int depth = 0)
+    {
+        if (value is int index && LinkTargets.TryGetValue((table.Name, column), out string target))
+        {
+            if (index == 0) return "(none)";
+
+            RawTable targets = database.Table(target);
+            RawRecord record = targets?.Find(index);
+
+            return record == null ? $"missing #{index}" : depth > 2 ? $"#{index}" : Describe(database, targets, record, depth);
+        }
+
+        if (value != null && ReferenceCatalog.Types.TryGetValue(table.Name, out Type type) && type.GetProperty(column)?.PropertyType is { IsEnum: true } choice)
+            return Enum.ToObject(choice, value).ToString();
+
+        return value switch
+        {
+            TimeSpan time => time.ToString(),
+            DateTime date => date.ToString("yyyy-MM-dd HH:mm:ss"),
+            Array array => $"{array.Length} cells",
+            System.Collections.BitArray bits => $"{bits.Cast<bool>().Count(x => x)} cells",
+            _ => RawDatabase.ValueText(value)
+        };
+    }
+
+    #endregion
+
 
     private static string Trim(string text)
     {

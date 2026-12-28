@@ -72,7 +72,7 @@ public sealed partial class TypeModel
         Dictionary<string, int> order = Profile.FieldOrder(type).Select((x, i) => (x, i)).ToDictionary(x => x.x, x => x.i);
 
         Fields = StoredFields
-            .Where(x => !IsHidden(x.Property))
+            .Where(x => !IsHidden(x.Property) && x.Kind != FieldKind.Region)
             .Concat(Profile.CalculatedFields(type).Select(x => Field(type.GetProperty(x), false)))
             .Select((x, i) => (Field: x, Position: x.Name == nameof(DBObject.Index) ? -1 : order.GetValueOrDefault(x.Name, 1000 + i)))
             .OrderBy(x => x.Position)
@@ -122,7 +122,7 @@ public sealed partial class TypeModel
             ChildType = childType,
             ParentLink = parent,
             Owned = Profile.IsOwned(Type, property.Name),
-            Caption = Words(property.Name)
+            Caption = Words(property.Name).Replace(" Info ", " ")
         };
     }
 
@@ -166,6 +166,6 @@ public sealed partial class TypeModel
 
     public static string Words(string name) => WordBreak().Replace(name, " ");
 
-    [GeneratedRegex("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")]
+    [GeneratedRegex("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z](?!$))")]
     private static partial Regex WordBreak();
 }

@@ -61,6 +61,14 @@ public sealed class EditorSession
         //Read it once first, so a damaged file never becomes a working copy.
         RawDatabase raw = RawDatabase.Load(sourceFile);
 
+        string working = Path.Combine(full, "Database", "System.db");
+
+        if (File.Exists(working))
+        {
+            Directory.CreateDirectory(Path.Combine(full, "Versions"));
+            File.Copy(working, Path.Combine(full, "Versions", $"{DateTime.Now:yyyyMMdd-HHmmss-fff} replaced.db"));
+        }
+
         Directory.CreateDirectory(Path.Combine(full, "Database"));
         CopyOver(sourceFile, Path.Combine(full, "base.db"));
         CopyOver(sourceFile, Path.Combine(full, "Database", "System.db"));
