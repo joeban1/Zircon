@@ -45,7 +45,9 @@ namespace Server
 
         private static void Console_CancelKeyPress(object sender, ConsoleCancelEventArgs e)
         {
-            SEnvir.Started = false;
+            //Without this Windows ends the process before the final save.
+            e.Cancel = true;
+            SEnvir.RequestStop();
         }
     }
 }

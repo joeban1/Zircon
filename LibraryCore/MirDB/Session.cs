@@ -45,7 +45,7 @@ namespace MirDB
         //internal ConcurrentQueue<DBObject> KeyedObjects = new ConcurrentQueue<DBObject>();
         internal Dictionary<Type, DBRelationship> Relationships = new Dictionary<Type, DBRelationship>();
 
-        private Dictionary<Type, ADBCollection> Collections;
+        internal Dictionary<Type, ADBCollection> Collections;
 
         public Session(string connectionString)
         {
@@ -264,8 +264,20 @@ namespace MirDB
         }
         private void Commit(bool systemChanged, bool usersChanged)
         {
-            SaveSystem(systemChanged);
-            SaveUsers(usersChanged);
+            try
+            {
+                SaveSystem(systemChanged);
+                SaveUsers(usersChanged);
+            }
+            catch
+            {
+                //Drop half-used save lists, otherwise the next save would write out-of-date records.
+                foreach (ADBCollection collection in Collections.Values)
+                    collection.DiscardSaveData();
+
+                throw;
+            }
+
             SystemVersionPending = false;
             UsersChangesPending = false;
         }
@@ -304,10 +316,10 @@ namespace MirDB
                         sourceStream.CopyTo(compress);
                 }
 
-                File.Delete(SystemPath);
             }
 
-            File.Move(SystemPath + TempExtension, SystemPath);
+            //Replace in one step, so a failure can never leave the server without a database.
+            File.Move(SystemPath + TempExtension, SystemPath, true);
         }
         private void SaveUsers(bool usersChanged)
         {
@@ -343,10 +355,9 @@ namespace MirDB
                         sourceStream.CopyTo(compress);
                 }
 
-                File.Delete(UsersPath);
             }
 
-            File.Move(UsersPath + TempExtension, UsersPath);
+            File.Move(UsersPath + TempExtension, UsersPath, true);
         }
 
         public DBCollection<T> GetCollection<T>() where T : DBObject, new()
@@ -565,6 +576,9 @@ namespace MirDB
 
                 if (property.PropertyType.IsSubclassOf(typeof(DBObject)))
                 {
+                    //Calculated links such as MapInfo.Dungeon can not be cleared.
+                    if (!property.CanWrite) continue;
+
                     if (link != null && link.Aggregate)
                     {
                         DBObject tempOb = (DBObject)property.GetValue(ob);

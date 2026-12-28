@@ -30,7 +30,7 @@ using S = Library.Network.ServerPackets;
 
 namespace Server.Envir
 {
-    public static class SEnvir
+    public static partial class SEnvir
     {
         #region Logging
 
@@ -101,6 +101,7 @@ namespace Server.Envir
             catch (Exception ex)
             {
                 Started = false;
+                ReportFault("Network start failed", ex);
                 Log(ex.ToString());
             }
         }
@@ -393,7 +394,9 @@ namespace Server.Envir
         {
             if (Started || EnvirThread != null) return;
 
-            EnvirThread = new Thread(() => EnvirLoop()) { IsBackground = true };
+            PrepareRun();
+
+            EnvirThread = new Thread(RunEnvir) { IsBackground = true };
             EnvirThread.Start();
         }
 
@@ -1386,7 +1389,8 @@ namespace Server.Envir
 
             WebServer.StartWebServer();
 
-            Started = NetworkStarted;
+            Started = NetworkStarted && !StopRequested;
+            if (Started) Phase = EnvirPhase.Running;
 
             int count = 0, loopCount = 0;
             DateTime nextCount = Now.AddSeconds(1), UserCountTime = Now.AddMinutes(5), EventTimerTime = Now.AddMinutes(1), saveTime;
@@ -1400,13 +1404,15 @@ namespace Server.Envir
 
             Log($"Loading Time: {Functions.ToString(Time.Now - Now, true)}");
 
-            while (Started)
+            while (Started && !StopRequested)
             {
                 Now = Time.Now;
                 loopCount++;
 
                 try
                 {
+                    ProcessHostActions();
+
                     SConnection connection;
                     while (!NewConnections.IsEmpty)
                     {
@@ -1622,6 +1628,7 @@ namespace Server.Envir
                 catch (Exception ex)
                 {
                     Session = null;
+                    ReportFault("Game loop crashed", ex);
 
                     Log(ex.Message);
                     Log(ex.StackTrace);
@@ -1636,14 +1643,12 @@ namespace Server.Envir
                 }
             }
 
+            Phase = EnvirPhase.Stopping;
+
             WebServer.StopWebServer();
             StopNetwork();
 
-            while (Saving) Thread.Sleep(1);
-            if (Session != null)
-                Session.BackUpDelay = 0;
-            Save();
-            while (Saving) Thread.Sleep(1);
+            FinalSave();
 
             StopEnvir();
         }
@@ -1802,21 +1807,42 @@ namespace Server.Envir
             if (Session == null) return;
 
             Saving = true;
-            Session.Save(false);
 
-            WebServer.Save();
+            try
+            {
+                Session.Save(false);
+
+                WebServer.Save();
+            }
+            catch
+            {
+                //Otherwise shutdown waits for a save that never started.
+                Saving = false;
+                throw;
+            }
 
             Thread saveThread = new Thread(CommitChanges) { IsBackground = true };
             saveThread.Start(Session);
         }
         private static void CommitChanges(object data)
         {
-            Session session = (Session)data;
-            session?.Commit();
+            try
+            {
+                Session session = (Session)data;
+                session?.Commit();
 
-            WebServer.CommitChanges(data);
+                WebServer.CommitChanges(data);
 
-            Saving = false;
+                LastSaved = Time.Now;
+            }
+            catch (Exception ex)
+            {
+                ReportSaveFault(ex);
+            }
+            finally
+            {
+                Saving = false;
+            }
         }
         private static void WriteLogsLoop()
         {

@@ -8,6 +8,8 @@ namespace Library.MirDB
     {
         public abstract int Count { get; }
 
+        internal abstract int IndexCounter { get; }
+
         internal DBMapping Mapping { get; set; }
 
         internal bool IsSystemData { get; set; }
@@ -24,6 +26,7 @@ namespace Library.MirDB
         internal abstract void Load(byte[] data, DBMapping mapping);
         internal abstract void SaveObjects();
         internal abstract byte[] GetSaveData();
+        internal abstract void DiscardSaveData();
         internal abstract void Delete(DBObject ob);
 
         internal abstract DBObject CreateObject();

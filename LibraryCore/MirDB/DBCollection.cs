@@ -13,6 +13,7 @@ namespace MirDB
 
         public T this[int index] => Binding[index];
         public override int Count => Binding.Count;
+        internal override int IndexCounter => Index;
 
         public IList<T> Binding;
         //private SortedDictionary<int, T> Dictionary = new SortedDictionary<int, T>(); //For Obtaining Keys.
@@ -179,6 +180,14 @@ namespace MirDB
 
         }
 
+
+        internal override void DiscardSaveData()
+        {
+            if (ReadOnly) return;
+
+            SaveList = null;
+            CollectionChanged = true;
+        }
 
         internal override void Delete(DBObject ob)
         {
