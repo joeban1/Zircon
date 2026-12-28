@@ -57,7 +57,7 @@ internal static class HostConfig
 
     public static void Save()
     {
-        if (ChangedOutside) throw new IOException("Server.ini was changed by something else. Close this window and open it again to use the new settings.");
+        if (ChangedOutside) throw new ConfigConflictException("Server.ini was changed by something else. Close this window and open it again to use the new settings.");
 
         if (File.Exists(FileName)) File.Copy(FileName, FileName + ".bak", true);
         ConfigReader.Save(ServerAssembly);
@@ -86,6 +86,9 @@ internal static class HostConfig
         return problems;
     }
 }
+
+/// <summary>Somebody else wrote Server.ini, so nothing was saved over it.</summary>
+internal sealed class ConfigConflictException(string message) : IOException(message);
 
 /// <summary>Shows the server's static settings in a property grid. Changes only count once they are applied.</summary>
 internal sealed class ConfigObject : CustomTypeDescriptor

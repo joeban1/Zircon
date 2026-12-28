@@ -57,7 +57,7 @@ static int Check(string[] args)
     string players = Option(args, "--players"), config = Option(args, "--config");
 
     RawDatabase current = RawDatabase.Load(args[0]), candidate = RawDatabase.Load(args[1]);
-    CheckReport report = PublishCheck.Run(current, candidate, players == null ? null : RawDatabase.Load(players), config == null ? [] : ConfigLinks(config));
+    CheckReport report = PublishCheck.Run(current, candidate, players == null ? null : RawDatabase.Load(players), config == null ? [] : ConfigLinks(config), args.Contains("--strict"));
 
     if (players != null) TryStarting(args.Contains("--strict") ? null : args[0], args[1], players, config, report);
 
@@ -140,7 +140,7 @@ static void TryStarting(string current, string candidate, string users, string c
     Trial today = current == null ? new Trial([], []) : Trial.Run(current, users, config);
 
     foreach (IGrouping<string, (string Table, int Index)> lost in trial.Removed.Except(today.Removed).GroupBy(x => x.Table))
-        report.Errors.Add($"Starting the server with it deletes {lost.Count()} {lost.Key} from the players (#{string.Join(", #", lost.Take(8).Select(x => x.Index))}).");
+        report.Errors.Add($"Starting the server with it takes {lost.Count()} {lost.Key} away from the players (#{string.Join(", #", lost.Take(8).Select(x => x.Index))}).");
 
     foreach (MirClass name in trial.NowhereToStart.Except(today.NowhereToStart))
         report.Errors.Add($"A new {name} would have nowhere to start. That needs a safe zone for the class with a usable bind region.");
@@ -194,7 +194,11 @@ internal sealed record Trial(HashSet<(string Table, int Index)> Removed, HashSet
             //Anything the server writes while starting ends up in the temporary folder.
             Environment.CurrentDirectory = folder;
 
-            HashSet<(string, int)> removed = [.. RawDatabase.Load(Path.Combine(database, "Users.db")).Tables.SelectMany(x => x.Records.Select(r => (x.Name, r.Index)))];
+            RawDatabase players = RawDatabase.Load(Path.Combine(database, "Users.db"));
+            HashSet<(string, int)> removed = [.. players.Tables.SelectMany(x => x.Records.Select(r => (x.Name, r.Index)))];
+
+            //An item can stay in the table and still be gone, if it no longer belongs to anybody.
+            LinkField[] owners = ReferenceCatalog.Links.Where(x => ReferenceCatalog.IsPlayerData(ReferenceCatalog.Types[x.Owner]) && ReferenceCatalog.IsPlayerData(ReferenceCatalog.Types[x.Target])).ToArray();
             HashSet<MirClass> nowhere = [];
 
             SEnvir.TryStart(database, () =>
@@ -202,6 +206,18 @@ internal sealed record Trial(HashSet<(string Table, int Index)> Removed, HashSet
                 foreach (Type type in SEnvir.Session.GetRecordTypes(false))
                     foreach (DBObject record in SEnvir.Session.GetRecords(type))
                         if (!record.IsTemporary) removed.Remove((type.Name, record.Index));
+
+                foreach (LinkField link in owners)
+                {
+                    RawTable table = players.Table(link.Owner), target = players.Table(link.Target);
+                    if (table == null || target == null) continue;
+
+                    PropertyInfo property = ReferenceCatalog.Types[link.Owner].GetProperty(link.Column);
+
+                    foreach (DBObject record in SEnvir.Session.GetRecords(property.ReflectedType))
+                        if (table.Find(record.Index) is { } stored && link.Read(table, stored) is var index and > 0 && target.Find(index) != null && property.GetValue(record) == null)
+                            removed.Add((link.Name, record.Index));
+                }
 
                 foreach ((MirClass name, RequiredClass flag) in new[] { (MirClass.Warrior, RequiredClass.Warrior), (MirClass.Wizard, RequiredClass.Wizard), (MirClass.Taoist, RequiredClass.Taoist), (MirClass.Assassin, RequiredClass.Assassin) })
                     if (!SEnvir.SafeZoneInfoList.Binding.Any(x => (x.StartClass & flag) == flag && x.ValidBindPoints.Count > 0)) nowhere.Add(name);

@@ -32,9 +32,10 @@ public static class PublishCheck
     /// <param name="current">The System.db the server uses now.</param>
     /// <param name="candidate">The one to publish.</param>
     /// <param name="players">The matching Users.db, or null to check the game data alone.</param>
+    /// <param name="strict">For a server that is about to get this data for the first time: nothing is excused as having been broken before.</param>
     /// <param name="configLinks">Links kept in Server.ini, such as the Mystery Ship region.</param>
     public static CheckReport Run(RawDatabase current, RawDatabase candidate, RawDatabase players,
-        IEnumerable<(string Name, string Target, int Index)> configLinks = null)
+        IEnumerable<(string Name, string Target, int Index)> configLinks = null, bool strict = false)
     {
         CheckReport report = new();
 
@@ -48,7 +49,7 @@ public static class PublishCheck
         else
         {
             CheckKnown(players, report);
-            CheckLinks(players, current, candidate, "player data", report);
+            CheckLinks(players, current, candidate, "player data", report, strict);
         }
 
         foreach ((string name, string target, int index) in configLinks ?? [])
@@ -162,7 +163,7 @@ public static class PublishCheck
         }
     }
 
-    private static void CheckLinks(RawDatabase source, RawDatabase current, RawDatabase candidate, string what, CheckReport report)
+    private static void CheckLinks(RawDatabase source, RawDatabase current, RawDatabase candidate, string what, CheckReport report, bool strict = false)
     {
         Dictionary<string, int> counts = new();
 
@@ -183,7 +184,7 @@ public static class PublishCheck
                     && link.Read(ownerBefore, before) == index
                     && current.Table(link.Target)?.Find(index) == null;
 
-                if (alreadyBroken)
+                if (alreadyBroken && !strict)
                 {
                     Count(counts, link.Name + "|old", report.Warnings, $"{link.Name} already pointed at a missing {link.Target} #{index}");
                     continue;

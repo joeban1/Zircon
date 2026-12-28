@@ -180,18 +180,31 @@ public static class JsonTransfer
     /// </summary>
     private static void FindMergedChildren(TypeModel model, IReadOnlyList<JsonElement> written, IReadOnlyList<DBObject> records, List<string> problems)
     {
+        //The rows come back in the order of the file, so each can be compared with its own.
+        for (int i = 0; i < written.Count; i++)
+            FindMerged(model, [written[i]], [records[i]], Profile.Name(records[i]), problems);
+    }
+
+    private static void FindMerged(TypeModel model, List<JsonElement> written, List<DBObject> records, string root, List<string> problems)
+    {
         foreach (ChildModel child in model.Children)
         {
-            List<JsonElement> inFile = written.Where(x => x.ValueKind == JsonValueKind.Object && x.TryGetProperty(child.Name, out JsonElement list) && list.ValueKind == JsonValueKind.Array)
-                .SelectMany(x => x.GetProperty(child.Name).EnumerateArray()).ToList();
-            if (inFile.Count == 0) continue;
+            List<JsonElement> with = written.Where(x => x.TryGetProperty(child.Name, out JsonElement list) && list.ValueKind == JsonValueKind.Array).ToList();
+            if (with.Count == 0) continue;
 
-            List<DBObject> now = records.Distinct().SelectMany(child.Get).ToList();
+            if (with.Count != written.Count)
+            {
+                problems.Add($"{root}: some of its records in the file have {child.Caption} and some don't. Export it again.");
+                continue;
+            }
 
-            if (now.Count < inFile.Count)
-                problems.Add($"The file has {inFile.Count} {child.Caption}, but only {now.Count} are left after importing, because some have the same name. Change those by hand.");
+            List<JsonElement> inFile = with.SelectMany(x => x.GetProperty(child.Name).EnumerateArray()).ToList();
+            List<DBObject> now = records.SelectMany(child.Get).ToList();
 
-            FindMergedChildren(TypeModel.Of(child.ChildType), inFile, now, problems);
+            if (now.Count != inFile.Count)
+                problems.Add($"{root}: the file has {inFile.Count} {child.Caption}, but {now.Count} are left after importing, because some look the same. Change those by hand.");
+            else if (inFile.Count > 0)
+                FindMerged(TypeModel.Of(child.ChildType), inFile, now, root, problems);
         }
     }
 

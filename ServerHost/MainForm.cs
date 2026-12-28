@@ -344,7 +344,7 @@ internal sealed class MainForm : Form
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             //The settings come first in a save, so they can be in the file although something after them failed.
-            if (HostConfig.TakeFileAsSaved())
+            if (ex is not ConfigConflictException && HostConfig.TakeFileAsSaved())
             {
                 SEnvir.Log($"Settings changed: {string.Join(", ", changed)}.");
                 return $"The settings were saved, but another file next to them could not be written. {ex.Message}";

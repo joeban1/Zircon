@@ -767,6 +767,17 @@ void CheckPlayers()
     using PlayerFile players = PlayerFile.Create(root, editor.BasePath, ref folders);
     RawDatabase before = RawDatabase.Load(editor.BasePath), users = RawDatabase.Load(players.Path);
 
+    //An item that was already broken is excused for a publish, but not for a server that gets the data for the first time.
+    EditorSession gone = Fresh();
+    int lostItem = players.Links.First(x => x.Link == "UserItem.Info").Index;
+    object items = gone.Session.GetCollection(typeof(ItemInfo));
+    ((IList)items.GetType().GetField("Binding").GetValue(items)).Remove(gone.Session.FindRecord(typeof(ItemInfo), lostItem));
+    gone.Session.BumpSystemVersion();
+    gone.Session.Save(true);
+    RawDatabase without = RawDatabase.Load(gone.WorkingPath);
+    True(!PublishCheck.Run(without, without, users).Errors.Any(x => x.Contains("UserItem.Info")), "An old problem was blamed on this change");
+    True(PublishCheck.Run(without, without, users, null, true).Errors.Any(x => x.Contains("UserItem.Info")), "A new server would have dropped a player's item");
+
     CheckReport untouched = PublishCheck.Run(before, before, users);
     True(untouched.Passed, "An unchanged database failed: " + string.Join("; ", untouched.Errors.Take(3)));
 
