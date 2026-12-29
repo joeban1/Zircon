@@ -28,7 +28,12 @@ Normal route: `AGENTS.md` → [TASK_ROUTER](docs/TASK_ROUTER.md) or [GAMEPLAY_SY
 | --- | --- |
 | `LibraryCore` | `Library` namespaces: definitions, enums, client transfer structures, packets, configuration; `MirDB` persistence. Shared by client/server. |
 | `ServerLibrary` | `Server` namespaces: authoritative simulation in `Models`, persistence in `DBModels`, networking/runtime in `Envir`. |
-| `Server` | Windows `SMain` server administration and system-data editors in `Views`; hosts ServerLibrary and editor plugins. |
+| `ServerHost` | DevExpress-free WinForms server host (`Program.cs`, `MainForm.cs`, `HostConfig.cs`, `LiveDataView.cs`): start/stop/restart, logs, settings, read-only live player tables, `host.lock` and script stop coordination. |
+| `DataEditor` | DevExpress-free WinForms `System.db` editor (`MainForm.cs`, `TableView.cs`, `FieldGrid.cs`, `MapForm.cs`): working-copy editing, virtual grid, diff, safe repairs, JSON transfer, map region drawing, publish trigger. |
+| `DatabaseTools` | Shared MirDB editor/verification library (`EditorSession.cs`, `Profile.cs`, `ReferenceCatalog.cs`, `PublishCheck.cs`, `RawDatabase.cs`, `DeletePlan.cs`, `Repairs.cs`, `JsonTransfer.cs`). |
+| `DatabaseTool` | CLI verifier (`Program.cs`) used by `Deploy` scripts (`info`, `diff`, `check` with trial server start against `Users.db`, `format`, `import`). |
+| `Deploy` | PowerShell build, deploy, publish, cutover, rollback, status, and rehearsal scripts (`Build.ps1`, `Deploy-Server.ps1`, `Deploy-Client.ps1`, `Publish-SystemDb.ps1`, etc.) using `Zircon NoDevExpress.slnx`. |
+| `Server` | Legacy DevExpress Windows `SMain` server administration and system-data editors in `Views`; kept untouched for upstream merges and omitted from `Zircon NoDevExpress.slnx`. |
 | `ServerCore` | Console entry point to the same ServerLibrary simulation. |
 | `Client` | Input, server-state representation, scenes, DX controls, animation and sound; consumes LibraryCore and RenderingCore. |
 | `RenderingCore` | `Shared.Rendering` / `Shared.Envir`: graphics pipelines, textures, caches and ZL reader; used by Client, Server and LibraryEditor. |
@@ -37,7 +42,7 @@ Normal route: `AGENTS.md` → [TASK_ROUTER](docs/TASK_ROUTER.md) or [GAMEPLAY_SY
 | `Components` | Bundled binary dependencies, not a C# project. |
 | `PluginCore` / `PluginStandalone` | Server-editor plugin contracts/loader and separate form-plugin host. |
 | `Launcher` / `Patcher` / `PatchManager` | Patch download/client launch, launcher replacement helper, and patch publication tool. |
-| `Tools` | Audio conversion script and rendering-cache check executable. |
+| `Tools` | Audio conversion script, documentation check script, `RenderingCacheChecks`, `LabelRenderingChecks`, `DataEditorChecks`, and `ServerHostChecks`. |
 | `MirBot` / `MirBot.Tests` | Headless bot runtime and its regression tests. Read [bot state](zircon-bot-state.md), [inventory packet model](zircon-bot-inventory-model.md), and [design](zircon-llm-bot-design.md) as relevant; verify server packet behavior in `ServerLibrary` before inferring it. |
 
 Exact project references and test projects: [PROJECT_MAP](docs/PROJECT_MAP.md).
@@ -57,7 +62,7 @@ Exact project references and test projects: [PROJECT_MAP](docs/PROJECT_MAP.md).
 * Server `MapObject.Spawn`/`Despawn` and cell/map setters maintain multiple registries and visibility. Do not replace them with a list edit.
 * Asset identity is library plus image index; frame/direction offsets matter. Register new libraries in `LibraryCore/Libraries.cs` and check runtime/editor format compatibility.
 * DX controls own children and cached graphics. Preserve parent assignment, invalidation and disposal; see [CLIENT_UI](docs/CLIENT_UI.md).
-* System definitions are edited in `Server/Views`, distributed to the client's `Data/System.db`, and resolved by index. An instance packet is not automatically a definition update.
+* System definitions are edited in `DataEditor` / `DatabaseTools` (or legacy `Server/Views`), distributed to `Data/System.db` (all client and bot copies), and resolved by index. New tables need a `DatabaseTools/Profile.cs` entry to become editable, and new number-only foreign keys belong in `DatabaseTools/ReferenceCatalog.cs`. An instance packet is not automatically a definition update.
 
 ## Naming aliases and specialist routes
 

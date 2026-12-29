@@ -1,8 +1,16 @@
 # Content, editors and distribution
 
-## Game data editing is in Server
+## Active DevExpress-free editing (`DataEditor` + `DatabaseTools`)
 
-`Server/Program.cs → Server/SMain.cs` hosts DevExpress views and creates a **System-mode editor Session**. `ServerLibrary/Envir/SEnvir.cs` creates the simulation's Users-mode Session, which also reads system definitions. Do not confuse those independently loaded instances.
+For day-to-day content editing without DevExpress, `DataEditor/Program.cs → DataEditor/MainForm.cs` edits a local working copy of `System.db` through `DatabaseTools/EditorSession.cs` using one generic virtual grid (`DataEditor/TableView.cs`, `DataEditor/FieldGrid.cs`) plus `DataEditor/MapForm.cs` for `MapRegion` cells.
+- New fields on an existing `SystemModel` appear automatically.
+- New tables appear read-only until registered in `DatabaseTools/Profile.cs`.
+- New plain-integer foreign keys must be added to `DatabaseTools/ReferenceCatalog.cs` so delete/publish checks protect them.
+- Publishing runs `Deploy/Publish-SystemDb.ps1` and `DatabaseTool/Program.cs` (`check` against live `Users.db` + trial server start) before updating all `System.db` copies.
+
+## Legacy DevExpress game data editing in `Server`
+
+`Server/Program.cs → Server/SMain.cs` hosts the upstream DevExpress views (kept untouched for upstream merges, omitted from `Zircon NoDevExpress.slnx`) and creates a **System-mode editor Session**. `ServerLibrary/Envir/SEnvir.cs` creates the simulation's Users-mode Session, which also reads system definitions. Do not confuse those independently loaded instances.
 
 | Change | Editor source | Shared roots |
 | --- | --- | --- |
